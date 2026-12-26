@@ -62,6 +62,9 @@ class AlbwSafeStringAccelerator {
 
     static constexpr int32_t kMaxSafeStringLen = 262144;
     static constexpr uint32_t kArmBxLr = 0xE12FFF1EU;
+    static constexpr uint32_t kScopeStateMagic = 0x41535331U; // "ASS1"
+    static constexpr uint32_t kScopeStateVersion = 1U;
+    static constexpr size_t kScopeStateSize = 4U + 4U + 2U + 2U + kScopeSlotCount * 4U; // 76 bytes
 
     struct Stats {
         bool SignaturesVerified = false;
@@ -153,6 +156,66 @@ class AlbwSafeStringAccelerator {
         s.AssurePassthroughs = mAssurePassthroughs.load(std::memory_order_relaxed);
         s.OverrideFallbacks = mOverrideFallbacks.load(std::memory_order_relaxed);
         return s;
+    }
+
+    [[nodiscard]] size_t SaveScopeState(uint8_t* out, size_t capacity) const noexcept {
+        std::lock_guard<std::mutex> lock(mScopeMutex);
+        uint16_t inUseMask = 0U;
+        uint16_t activeCount = 0U;
+        for (uint32_t i = 0U; i < kScopeSlotCount; ++i) {
+            if (mScopeSlots[i].InUse) {
+                inUseMask = static_cast<uint16_t>(inUseMask | (1U << i));
+                ++activeCount;
+            }
+        }
+        if (activeCount == 0U || out == nullptr || capacity < kScopeStateSize) {
+            return 0U;
+        }
+        StarboardCtr::WriteLe32(out + 0U, kScopeStateMagic);
+        StarboardCtr::WriteLe32(out + 4U, kScopeStateVersion);
+        StarboardCtr::WriteLe16(out + 8U, activeCount);
+        StarboardCtr::WriteLe16(out + 10U, inUseMask);
+        for (uint32_t i = 0U; i < kScopeSlotCount; ++i) {
+            StarboardCtr::WriteLe32(out + 12U + i * 4U,
+                                    mScopeSlots[i].InUse ? mScopeSlots[i].OrigLr : 0U);
+        }
+        return kScopeStateSize;
+    }
+
+    [[nodiscard]] bool RestoreScopeState(const uint8_t* data, size_t size) noexcept {
+        std::lock_guard<std::mutex> lock(mScopeMutex);
+        mScopeSlots = {};
+        mScopeActiveCount.store(0U, std::memory_order_release);
+        if (data == nullptr || size != kScopeStateSize) {
+            return false;
+        }
+        const uint32_t magic = StarboardCtr::ReadLe32(data + 0U);
+        const uint32_t version = StarboardCtr::ReadLe32(data + 4U);
+        const uint16_t activeCount = StarboardCtr::ReadLe16(data + 8U);
+        const uint16_t inUseMask = StarboardCtr::ReadLe16(data + 10U);
+        if (magic != kScopeStateMagic || version != kScopeStateVersion) {
+            return false;
+        }
+        uint16_t maskCount = 0U;
+        std::array<ScopeSlot, kScopeSlotCount> parsed{};
+        for (uint32_t i = 0U; i < kScopeSlotCount; ++i) {
+            const bool inUse = ((inUseMask & (1U << i)) != 0U);
+            const uint32_t origLr = StarboardCtr::ReadLe32(data + 12U + i * 4U);
+            if (inUse) {
+                if (origLr == 0U) {
+                    return false;
+                }
+                parsed[i].InUse = true;
+                parsed[i].OrigLr = origLr;
+                ++maskCount;
+            }
+        }
+        if (maskCount != activeCount || activeCount > kScopeSlotCount) {
+            return false;
+        }
+        mScopeSlots = parsed;
+        mScopeActiveCount.store(activeCount, std::memory_order_release);
+        return true;
     }
 
     void NoteStateRestored() noexcept {
@@ -268,15 +331,21 @@ class AlbwSafeStringAccelerator {
         mScopeHooksPatched.store(patchedScopeHooks, std::memory_order_relaxed);
 
         // 3. Reconcile SafeStringBase<char>::vtable[2]: outside an active scope
-        //    (including immediately after restoring a savestate), ensure the
-        //    slot holds the native `bx lr` address so normal 60 Hz gameplay has
-        //    zero AOT-exit overhead.
-        if (mScopeActiveCount.load(std::memory_order_acquire) == 0U &&
-            memory.IsMapped(build.SafeStringBaseAssureSlot, 4U)) {
+        //    (including immediately after restoring a legacy or idle savestate),
+        //    ensure the slot holds the native `bx lr` address so normal 60 Hz
+        //    gameplay has zero AOT-exit overhead. When restored mid-scope
+        //    (mScopeActiveCount > 0), keep or restore the scoped accelerator
+        //    hook PC intact until ExecuteScopeExit drains mScopeActiveCount to 0.
+        if (memory.IsMapped(build.SafeStringBaseAssureSlot, 4U)) {
+            const uint32_t activeCount = mScopeActiveCount.load(std::memory_order_acquire);
+            const uint32_t wantPc = (activeCount > 0U)
+                                        ? kSafeStringAccelHookPc
+                                        : build.SafeStringBaseAssurePc;
             uint32_t cur = 0U;
             if (ReadU32(memory, build.SafeStringBaseAssureSlot, cur) &&
-                cur == kSafeStringAccelHookPc) {
-                if (WriteRoU32(memory, build.SafeStringBaseAssureSlot, build.SafeStringBaseAssurePc) &&
+                cur != wantPc &&
+                (cur == build.SafeStringBaseAssurePc || cur == kSafeStringAccelHookPc)) {
+                if (WriteRoU32(memory, build.SafeStringBaseAssureSlot, wantPc) &&
                     patchWrites != nullptr) {
                     ++(*patchWrites);
                 }

@@ -2703,6 +2703,11 @@ void TestCameraZoomAndAutoReset() {
                                 sim.Mem.PutF32(kRail8Pt1 + 0x1CU, 0.0F);
                                 sim.Mem.PutF32(kRail8Pt1 + 0x20U, 29.5F);
 
+                                for (const uint32_t nodeBase : {kNode8WalkIn, kNode7Wait, kNode5Teleport, kNode9End}) {
+                                    for (uint32_t off = 0U; off < 12U; ++off) {
+                                        sim.Mem.PutU8(nodeBase + off, 0U);
+                                    }
+                                }
                                 sim.Mem.PutU8(kNode8WalkIn + 0U, 3U);
                                 sim.Mem.PutU32(kNode8WalkIn + 4U, 0x01250007U);
                                 sim.Mem.PutU16(kNode8WalkIn + 10U, 8U);
@@ -2806,6 +2811,289 @@ void TestCameraZoomAndAutoReset() {
                                 capHooks.Update(sim.Mem, wvCfg);
                                 Require(ApproxEqual(std::bit_cast<float>(sim.Mem.GetU32(kRail8Pt1 + 0x18U)), -29.0F),
                                         "ReconcileA17GulleyState restores Rail 8 when cutscene ends");
+                            }
+
+                            // 6) Mid-A17-Gulley-walk savestate save/restore round-trip (Bug 3) +
+                            //    legacy empty/corrupt blob fallback.
+                            {
+                                initA17RailsAndNodes();
+                                sim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 0U);
+                                sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 17);
+                                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 1);
+                                sim.Mem.PutU32(euB.FlowRunnerIsEventDoneVtableSlot, euB.FlowRunnerIsEventDoneOrigPc);
+                                AlbwRuntimeHooks saveHooks;
+                                saveHooks.Update(sim.Mem, wvCfg);
+
+                                // Idle state persists 0 bytes.
+                                std::array<uint8_t, 512U> blob{};
+                                Require(saveHooks.SaveStateBlob(blob.data(), blob.size()) == 0U,
+                                        "Idle AlbwRuntimeHooks writes 0-byte savestate blob");
+
+                                FakeState fs{};
+                                fs.r[0] = kFlowRunner;
+                                uint32_t nextPc = 0U;
+                                sim.Mem.PutU32(kFlowRunner + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kNode8WalkIn);
+                                Require(saveHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, sim.Mem, &nextPc),
+                                        "A17 Gulley savestate test arms on node[8]");
+                                sim.Mem.PutU32(kFlowRunner + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kNode7Wait);
+                                Require(saveHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, sim.Mem, &nextPc),
+                                        "A17 Gulley savestate test patches node[7] + Rail 7/8");
+                                const uint32_t patchedR7Raw = sim.Mem.GetU32(kRail7Pt0 + 0x18U);
+                                const uint32_t patchedR8Raw = sim.Mem.GetU32(kRail8Pt1 + 0x18U);
+
+                                // Capture savestate mid-walk and restore into a brand-new hooks instance.
+                                const size_t walkBlobLen = saveHooks.SaveStateBlob(blob.data(), blob.size());
+                                Require(walkBlobLen == AlbwRuntimeHooks::kStateBlobHeaderSize +
+                                                           AlbwRuntimeHooks::kA17GulleyStateBlobSize &&
+                                            walkBlobLen <= 512U,
+                                        "Mid-A17-Gulley-walk SaveStateBlob serializes exact 56-byte versioned payload");
+
+                                AlbwRuntimeHooks loadHooks;
+                                loadHooks.NoteStateRestoredWithBlob(blob.data(), walkBlobLen);
+                                loadHooks.Update(sim.Mem, wvCfg);
+                                Require(sim.Mem.GetU32(kNode7Wait + 4U) == AlbwRuntimeHooks::kA17GulleyPatchedParam &&
+                                            sim.Mem.GetU16(kNode7Wait + 10U) == AlbwRuntimeHooks::kA17GulleyPatchedCmd &&
+                                            sim.Mem.GetU32(kRail7Pt0 + 0x18U) == patchedR7Raw &&
+                                            sim.Mem.GetU32(kRail8Pt1 + 0x18U) == patchedR8Raw,
+                                        "Restored mid-walk savestate keeps node[7] and Rail 7/8 patched across Update in A17");
+
+                                // Advancing to node[5] restores node[7] and Rail 7 while preserving Rail 8.
+                                sim.Mem.PutU32(kFlowRunner + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kNode5Teleport);
+                                Require(loadHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, sim.Mem, &nextPc),
+                                        "Restored mid-walk hooks handle node[5] transition cleanly");
+                                Require(sim.Mem.GetU32(kNode7Wait + 4U) == 45U &&
+                                            sim.Mem.GetU16(kNode7Wait + 10U) == 15U &&
+                                            ApproxEqual(std::bit_cast<float>(sim.Mem.GetU32(kRail7Pt0 + 0x18U)), -27.0F) &&
+                                            sim.Mem.GetU32(kRail8Pt1 + 0x18U) == patchedR8Raw,
+                                        "Restored mid-walk hooks restore node[7] and Rail 7 on node[5] while keeping Rail 8");
+
+                                // Capture a second savestate mid-RestoringRail8 and restore into a third instance.
+                                const size_t r8BlobLen = loadHooks.SaveStateBlob(blob.data(), blob.size());
+                                Require(r8BlobLen == walkBlobLen,
+                                        "Mid-RestoringRail8 SaveStateBlob persists Rail 8 restoration state");
+                                AlbwRuntimeHooks loadHooks2;
+                                loadHooks2.NoteStateRestoredWithBlob(blob.data(), r8BlobLen);
+                                loadHooks2.Update(sim.Mem, wvCfg);
+                                Require(sim.Mem.GetU32(kRail8Pt1 + 0x18U) == patchedR8Raw,
+                                        "RestoringRail8 stays active while cutscene is still running");
+                                sim.Mem.PutU32(kFlowRunner + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kNode9End);
+                                Require(loadHooks2.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, sim.Mem, &nextPc),
+                                        "Restored RestoringRail8 hooks complete on node[9]");
+                                Require(ApproxEqual(std::bit_cast<float>(sim.Mem.GetU32(kRail8Pt1 + 0x18U)), -29.0F) &&
+                                            loadHooks2.SaveStateBlob(blob.data(), blob.size()) == 0U,
+                                        "Restored RestoringRail8 hooks restore Rail 8 to exact -29.0 and clear blob state");
+
+                                // Legacy v0.2.0 empty blob and corrupt blob fall back cleanly to Idle.
+                                loadHooks2.NoteStateRestoredWithBlob(blob.data(), walkBlobLen);
+                                loadHooks2.NoteStateRestoredWithBlob(nullptr, 0U);
+                                Require(loadHooks2.SaveStateBlob(blob.data(), blob.size()) == 0U,
+                                        "Empty/legacy v0.2.0 blob clears A17 Gulley state cleanly");
+                                std::array<uint8_t, 512U> corruptBlob = blob;
+                                corruptBlob[0] ^= 0xFFU;
+                                loadHooks2.NoteStateRestoredWithBlob(corruptBlob.data(), walkBlobLen);
+                                Require(loadHooks2.SaveStateBlob(blob.data(), blob.size()) == 0U,
+                                        "Corrupt-magic savestate blob fails closed with zero state restored");
+                            }
+
+                            // 7) Heap UAF protection (Bug 2): leaving FieldLight (world != 0),
+                            //    returning to Title (IsNonMainGameTask), or heap reuse (readback
+                            //    mismatch) must NEVER write to freed/reallocated guest memory.
+                            {
+                                struct WriteTrackingMem {
+                                    FakeMemory* Backing = nullptr;
+                                    std::vector<uint32_t> WrittenAddrs;
+                                    bool IsMapped(uint32_t a, size_t sz) const noexcept { return Backing->IsMapped(a, sz); }
+                                    bool Read8(uint32_t a, uint8_t* o) noexcept { return Backing->Read8(a, o); }
+                                    bool Read16(uint32_t a, uint16_t* o) noexcept { return Backing->Read16(a, o); }
+                                    bool Read32(uint32_t a, uint32_t* o) noexcept { return Backing->Read32(a, o); }
+                                    bool Write8(uint32_t a, uint8_t v) noexcept {
+                                        WrittenAddrs.push_back(a);
+                                        return Backing->Write8(a, v);
+                                    }
+                                    bool Write16(uint32_t a, uint16_t v) noexcept {
+                                        WrittenAddrs.push_back(a);
+                                        return Backing->Write16(a, v);
+                                    }
+                                    bool Write32(uint32_t a, uint32_t v) noexcept {
+                                        WrittenAddrs.push_back(a);
+                                        return Backing->Write32(a, v);
+                                    }
+                                    bool WriteHostBytes(uint32_t a, std::span<const uint8_t> bytes) noexcept {
+                                        WrittenAddrs.push_back(a);
+                                        return Backing->WriteHostBytes(a, bytes);
+                                    }
+                                    bool TouchedAny(std::initializer_list<uint32_t> targets) const noexcept {
+                                        for (uint32_t w : WrittenAddrs) {
+                                            for (uint32_t t : targets) {
+                                                if (w == t) return true;
+                                            }
+                                        }
+                                        return false;
+                                    }
+                                };
+
+                                auto armAndPatchWalk = [&](AlbwRuntimeHooks& h, WriteTrackingMem& wm) {
+                                    initA17RailsAndNodes();
+                                    sim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 0U);
+                                    sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 17);
+                                    sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 1);
+                                    sim.Mem.PutU32(euB.FlowRunnerIsEventDoneVtableSlot, euB.FlowRunnerIsEventDoneOrigPc);
+                                    h.Update(wm, wvCfg);
+                                    FakeState fs{};
+                                    fs.r[0] = kFlowRunner;
+                                    uint32_t nextPc = 0U;
+                                    sim.Mem.PutU32(kFlowRunner + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kNode8WalkIn);
+                                    (void)h.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, wm, &nextPc);
+                                    sim.Mem.PutU32(kFlowRunner + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kNode7Wait);
+                                    (void)h.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, wm, &nextPc);
+                                };
+
+                                // 7a) Left FieldLight completely (world != 0: indoor/dungeon/Lorule):
+                                //     even if stale bytes still match, ZERO writes to freed stage heap.
+                                {
+                                    WriteTrackingMem wm{&sim.Mem, {}};
+                                    AlbwRuntimeHooks uafHooks;
+                                    armAndPatchWalk(uafHooks, wm);
+                                    const uint32_t r7Before = sim.Mem.GetU32(kRail7Pt0 + 0x18U);
+                                    const uint32_t r8Before = sim.Mem.GetU32(kRail8Pt1 + 0x18U);
+                                    sim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 2U); // Indoor
+                                    wm.WrittenAddrs.clear();
+                                    uafHooks.Update(wm, wvCfg);
+                                    std::array<uint8_t, 128U> b{};
+                                    Require(!wm.TouchedAny({kNode7Wait + 4U, kNode7Wait + 10U,
+                                                            kRail7Pt0 + 0x18U, kRail8Pt1 + 0x18U}) &&
+                                                sim.Mem.GetU32(kNode7Wait + 4U) == AlbwRuntimeHooks::kA17GulleyPatchedParam &&
+                                                sim.Mem.GetU32(kRail7Pt0 + 0x18U) == r7Before &&
+                                                sim.Mem.GetU32(kRail8Pt1 + 0x18U) == r8Before &&
+                                                uafHooks.SaveStateBlob(b.data(), b.size()) == 0U,
+                                            "Leaving FieldLight (world != 0) clears A17 Gulley state with ZERO writes to freed stage heap");
+                                }
+
+                                // 7b) ExecuteFlowEventDoneHook when world != 0 also drops state with zero writes.
+                                {
+                                    WriteTrackingMem wm{&sim.Mem, {}};
+                                    AlbwRuntimeHooks uafHooks;
+                                    armAndPatchWalk(uafHooks, wm);
+                                    sim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 1U); // Lorule
+                                    wm.WrittenAddrs.clear();
+                                    FakeState fs{};
+                                    fs.r[0] = kFlowRunner;
+                                    uint32_t nextPc = 0U;
+                                    Require(uafHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, wm, &nextPc),
+                                            "ExecuteFlowEventDoneHook returns to origPc when world != 0");
+                                    std::array<uint8_t, 128U> b{};
+                                    Require(!wm.TouchedAny({kNode7Wait + 4U, kNode7Wait + 10U,
+                                                            kRail7Pt0 + 0x18U, kRail8Pt1 + 0x18U}) &&
+                                                uafHooks.SaveStateBlob(b.data(), b.size()) == 0U,
+                                            "ExecuteFlowEventDoneHook in Lorule (world != 0) writes ZERO bytes to freed A17 heap");
+                                }
+
+                                // 7c) Title / File Select return (IsNonMainGameTask == true even if world == 0).
+                                {
+                                    constexpr uint32_t kTestUiMgrA17 = 0x0B440000U;
+                                    constexpr uint32_t kTestMainSysA17 = 0x0B440100U;
+                                    sim.Mem.PutU32(euB.UiMgrStaticPtr, kTestUiMgrA17);
+                                    sim.Mem.PutU32(kTestUiMgrA17 + AlbwRuntimeHooks::kUiMgrMainSystemOffset, kTestMainSysA17);
+                                    WriteTrackingMem wm{&sim.Mem, {}};
+                                    AlbwRuntimeHooks uafHooks;
+                                    armAndPatchWalk(uafHooks, wm);
+                                    // Transition to Title/File Select (MainSystem == 0 while world stays 0).
+                                    sim.Mem.PutU32(kTestUiMgrA17 + AlbwRuntimeHooks::kUiMgrMainSystemOffset, 0U);
+                                    wm.WrittenAddrs.clear();
+                                    uafHooks.Update(wm, wvCfg);
+                                    std::array<uint8_t, 128U> b{};
+                                    Require(!wm.TouchedAny({kNode7Wait + 4U, kNode7Wait + 10U,
+                                                            kRail7Pt0 + 0x18U, kRail8Pt1 + 0x18U}) &&
+                                                uafHooks.SaveStateBlob(b.data(), b.size()) == 0U,
+                                            "Title return (IsNonMainGameTask) drops A17 Gulley state with ZERO guest RAM writes");
+                                    sim.Mem.PutU32(euB.UiMgrStaticPtr, 0U);
+                                }
+
+                                // 7d) Heap reuse inside FieldLight (world == 0, area == 16): readback mismatch
+                                //     must skip writes cleanly (both full mismatch and partial node cmd mismatch).
+                                {
+                                    WriteTrackingMem wm{&sim.Mem, {}};
+                                    AlbwRuntimeHooks reuseHooks;
+                                    armAndPatchWalk(reuseHooks, wm);
+                                    // Overwrite node cmd (while keeping param identical!), plus Rail 7 and Rail 8.
+                                    sim.Mem.PutU16(kNode7Wait + 10U, 0x9999U);
+                                    sim.Mem.PutU32(kRail7Pt0 + 0x18U, 0x11223344U);
+                                    sim.Mem.PutU32(kRail8Pt1 + 0x18U, 0x55667788U);
+                                    sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 16);
+                                    wm.WrittenAddrs.clear();
+                                    reuseHooks.Update(wm, wvCfg);
+                                    Require(!wm.TouchedAny({kNode7Wait + 4U, kNode7Wait + 10U,
+                                                            kRail7Pt0 + 0x18U, kRail8Pt1 + 0x18U}) &&
+                                                sim.Mem.GetU32(kNode7Wait + 4U) == AlbwRuntimeHooks::kA17GulleyPatchedParam &&
+                                                sim.Mem.GetU16(kNode7Wait + 10U) == 0x9999U &&
+                                                sim.Mem.GetU32(kRail7Pt0 + 0x18U) == 0x11223344U &&
+                                                sim.Mem.GetU32(kRail8Pt1 + 0x18U) == 0x55667788U,
+                                            "Heap reuse readback mismatch skips ALL A17 Gulley writes with zero corruption");
+                                }
+                            }
+
+                            // 8) Partial write rollback (Bug 4): simulated WriteHostU16 failure on
+                            //    nodePtr + 10U must cleanly roll back nodePtr + 4U (OrigParam) and
+                            //    both Rail 7 and Rail 8 so node[7] is never left softlocked.
+                            {
+                                struct FailNodeCmdWriteMem {
+                                    FakeMemory* Backing = nullptr;
+                                    uint32_t FailAddr = 0U;
+                                    uint32_t NodeParamAddr = 0U;
+                                    bool SawNodeParamWrite = false;
+                                    bool SawFailAddrAttempt = false;
+                                    bool IsMapped(uint32_t a, size_t sz) const noexcept { return Backing->IsMapped(a, sz); }
+                                    bool Read8(uint32_t a, uint8_t* o) noexcept { return Backing->Read8(a, o); }
+                                    bool Read16(uint32_t a, uint16_t* o) noexcept { return Backing->Read16(a, o); }
+                                    bool Read32(uint32_t a, uint32_t* o) noexcept { return Backing->Read32(a, o); }
+                                    bool Write8(uint32_t a, uint8_t v) noexcept { return Backing->Write8(a, v); }
+                                    bool Write16(uint32_t a, uint16_t v) noexcept {
+                                        if (a == FailAddr) {
+                                            SawFailAddrAttempt = true;
+                                            return false;
+                                        }
+                                        return Backing->Write16(a, v);
+                                    }
+                                    bool Write32(uint32_t a, uint32_t v) noexcept { return Backing->Write32(a, v); }
+                                    bool WriteHostBytes(uint32_t a, std::span<const uint8_t> bytes) noexcept {
+                                        if (a == FailAddr) {
+                                            SawFailAddrAttempt = true;
+                                            return false;
+                                        }
+                                        if (a == NodeParamAddr) {
+                                            SawNodeParamWrite = true;
+                                        }
+                                        return Backing->WriteHostBytes(a, bytes);
+                                    }
+                                };
+
+                                initA17RailsAndNodes();
+                                sim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 0U);
+                                sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 17);
+                                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 1);
+                                sim.Mem.PutU32(euB.FlowRunnerIsEventDoneVtableSlot, euB.FlowRunnerIsEventDoneOrigPc);
+
+                                FailNodeCmdWriteMem failMem{&sim.Mem, kNode7Wait + 10U, kNode7Wait + 4U, false, false};
+                                AlbwRuntimeHooks rbHooks;
+                                rbHooks.Update(failMem, wvCfg);
+                                FakeState fs{};
+                                fs.r[0] = kFlowRunner;
+                                uint32_t nextPc = 0U;
+                                sim.Mem.PutU32(kFlowRunner + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kNode8WalkIn);
+                                Require(rbHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, failMem, &nextPc),
+                                        "Partial-write rollback test arms on node[8]");
+                                sim.Mem.PutU32(kFlowRunner + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kNode7Wait);
+                                Require(rbHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, failMem, &nextPc),
+                                        "Partial-write rollback test returns safely to origPc when nodePtr+10 write fails");
+                                std::array<uint8_t, 128U> b{};
+                                Require(failMem.SawNodeParamWrite && failMem.SawFailAddrAttempt &&
+                                            sim.Mem.GetU32(kNode7Wait + 4U) == 45U &&
+                                            sim.Mem.GetU16(kNode7Wait + 10U) == 15U &&
+                                            ApproxEqual(std::bit_cast<float>(sim.Mem.GetU32(kRail7Pt0 + 0x18U)), -27.0F) &&
+                                            ApproxEqual(std::bit_cast<float>(sim.Mem.GetU32(kRail8Pt1 + 0x18U)), -29.0F) &&
+                                            rbHooks.GetStats().A17GulleyWalkRedirects == 0U &&
+                                            rbHooks.SaveStateBlob(b.data(), b.size()) == 0U,
+                                        "Simulated WriteHostU16 failure on nodePtr+10 cleanly rolls back nodePtr+4 (OrigParam) and Rail 7/8");
                             }
                             sim.Mem.PutU32(euB.FlowRunnerIsEventDoneVtableSlot, euB.FlowRunnerIsEventDoneOrigPc);
                         }
@@ -3513,10 +3801,12 @@ void TestProviderBridge() {
                 provider.OnSettingChanged != nullptr &&
                 provider.ShouldUpdate != nullptr &&
                 provider.NoteStateRestored != nullptr &&
+                provider.SaveStateBlob != nullptr &&
+                provider.NoteStateRestoredWithBlob != nullptr &&
                 provider.Update != nullptr &&
                 provider.HandlesPc != nullptr &&
                 provider.ExecuteHook != nullptr,
-            "MakeAlbwCheatsProvider must populate all callbacks and 3 cheat rows");
+            "MakeAlbwCheatsProvider must populate all callbacks (including SaveStateBlob / NoteStateRestoredWithBlob) and 3 cheat rows");
     Require(provider.HandlesPc(AlbwRuntimeHooks::kFrustumHookPc) &&
                 provider.HandlesPc(AlbwRuntimeHooks::kCameraZoomHookPc) &&
                 !provider.HandlesPc(0x001312BCU),
@@ -11798,6 +12088,249 @@ int main() {
                 const auto roSs = roHooks.GetSafeStringAccelStats();
                 Require(roSs.ScopeOverflowPassthroughs == 0U && roSs.ScopeWriteFallbackHits == 2U,
                         "Read-only MemoryBus scope entry/exit records 0 overflow passthroughs and 2 host-write fallback hits");
+
+                // 2g) Critical P0 savestate regression (Bug 1): saving a savestate mid-scope
+                //     (including sparse/nested slots), restoring via NoteStateRestoredWithBlob,
+                //     running Update/SyncPatches (re-capturing mHostWriteContext and preserving
+                //     SafeStringBaseAssureSlot == kSafeStringAccelHookPc while active), and
+                //     returning through ExecuteScopeExit (0xFFFF01A0+) restores exact OrigLr
+                //     and reverts SafeStringBaseAssureSlot via host-write fallback cleanly!
+                {
+                    FakeState sc0{};
+                    FakeState sc1{};
+                    FakeState sc2{};
+                    sc0.r[14] = 0x004C4A50U;
+                    sc1.r[14] = 0x004D2F00U;
+                    sc2.r[14] = 0x004E1121U; // odd Thumb-style LR bit must also round-trip
+                    uint32_t scNext = 0U;
+                    Require(roHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc, sc0, execMem, &scNext) &&
+                                sc0.r[14] == AlbwSafeStringAccelerator::kScopeExitBasePc + 0U * 4U &&
+                                roHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc + 7U * 4U, sc1, execMem, &scNext) &&
+                                sc1.r[14] == AlbwSafeStringAccelerator::kScopeExitBasePc + 1U * 4U &&
+                                roHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc + 8U * 4U, sc2, execMem, &scNext) &&
+                                sc2.r[14] == AlbwSafeStringAccelerator::kScopeExitBasePc + 2U * 4U &&
+                                roHooks.SafeStringActiveScopeCount() == 3U,
+                            "Enter 3 concurrent SafeString scopes before mid-scope savestate capture");
+                    // Exit slot 1 out-of-order so sparse slots {0, 2} remain active in savestate.
+                    Require(roHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc + 1U * 4U, sc1, execMem, &scNext) &&
+                                scNext == 0x004D2F00U &&
+                                roHooks.SafeStringActiveScopeCount() == 2U &&
+                                hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
+                                    AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                            "Sparse active scopes {0, 2} keep SafeStringBase::vtable[2] patched before savestate");
+
+                    std::array<uint8_t, 512U> scopeBlob{};
+                    const size_t scopeBlobLen = roHooks.SaveStateBlob(scopeBlob.data(), scopeBlob.size());
+                    Require(scopeBlobLen == AlbwRuntimeHooks::kStateBlobHeaderSize +
+                                                AlbwSafeStringAccelerator::kScopeStateSize &&
+                                scopeBlobLen <= 512U,
+                            "Mid-scope SaveStateBlob writes exact 88-byte versioned scope payload");
+
+                    // Restore into a brand-new AlbwRuntimeHooks (simulating cold savestate load).
+                    AlbwRuntimeHooks restoredRoHooks{};
+                    restoredRoHooks.NoteStateRestoredWithBlob(scopeBlob.data(), scopeBlobLen);
+                    Require(restoredRoHooks.SafeStringActiveScopeCount() == 2U,
+                            "NoteStateRestoredWithBlob restores exact active scope count (2)");
+
+                    // SyncPatches immediately after restore must preserve SafeStringBaseAssureSlot
+                    // as kSafeStringAccelHookPc AND re-capture mHostWriteContext/mHostWriteBytesFn.
+                    restoredRoHooks.Update(updateMem, roCfg);
+                    Require(restoredRoHooks.GetStats().SafeStringAccelVerified &&
+                                restoredRoHooks.SafeStringActiveScopeCount() == 2U &&
+                                hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
+                                    AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                            "SyncPatches after mid-scope restore keeps SafeStringBase::vtable[2] patched while scopes active");
+
+                    // Exit slot 2 (0xFFFF01A8) via read-only MemoryBus -> exact Thumb LR restored,
+                    // SafeStringBaseAssureSlot remains patched while slot 0 is still active.
+                    FakeState ex2{};
+                    uint32_t exNext = 0U;
+                    Require(restoredRoHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc + 2U * 4U,
+                                                        ex2, execMem, &exNext) &&
+                                exNext == 0x004E1121U &&
+                                restoredRoHooks.SafeStringActiveScopeCount() == 1U &&
+                                hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
+                                    AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                            "Restored sparse slot 2 exit returns exact OrigLr while keeping hook active for slot 0");
+
+                    // Exit slot 0 (0xFFFF01A0) via read-only MemoryBus -> exact OrigLr restored AND
+                    // SafeStringBaseAssureSlot reverted cleanly via re-captured host-write fallback!
+                    FakeState ex0{};
+                    Require(restoredRoHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc,
+                                                        ex0, execMem, &exNext) &&
+                                exNext == 0x004C4A50U &&
+                                restoredRoHooks.SafeStringActiveScopeCount() == 0U &&
+                                hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
+                                    eu.SafeStringBaseAssurePc &&
+                                restoredRoHooks.GetSafeStringAccelStats().ScopeWriteFallbackHits == 1U,
+                            "Restored slot 0 exit returns exact OrigLr and reverts SafeStringBase::vtable[2] via re-captured host-write fallback");
+                    Require(restoredRoHooks.SaveStateBlob(scopeBlob.data(), scopeBlob.size()) == 0U,
+                            "After draining restored scopes, SaveStateBlob returns 0 bytes");
+
+                    // Verify TitleCheatsProvider SaveStateBlob / NoteStateRestoredWithBlob wiring end-to-end.
+                    const auto prov = MakeAlbwCheatsProvider();
+                    prov.NoteStateRestored();
+                    prov.Update(updateMem);
+                    std::array<uint32_t, 16> pRegs{};
+                    pRegs[14] = 0x004C9990U;
+                    StarboardCtr::TitleCheatGuestState pGuest{pRegs.data()};
+                    uint32_t pNext = 0U;
+                    Require(prov.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc, pGuest, execMem, &pNext) &&
+                                pRegs[14] == AlbwSafeStringAccelerator::kScopeExitBasePc,
+                            "Provider bridge enters SafeString scope");
+                    const size_t pLen = prov.SaveStateBlob(scopeBlob.data(), scopeBlob.size());
+                    Require(pLen == scopeBlobLen,
+                            "provider.SaveStateBlob captures active SafeString scope blob");
+                    prov.NoteStateRestoredWithBlob(scopeBlob.data(), pLen);
+                    prov.Update(updateMem);
+                    Require(hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
+                                AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                            "provider.NoteStateRestoredWithBlob + Update keeps SafeStringBase::vtable[2] patched");
+                    Require(prov.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc, pGuest, execMem, &pNext) &&
+                                pNext == 0x004C9990U &&
+                                hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
+                                    eu.SafeStringBaseAssurePc,
+                            "provider.ExecuteHook exits restored scope to exact OrigLr and reverts vtable[2]");
+
+                    // Legacy v0.2.0 empty blob and malformed scope blobs fail closed cleanly.
+                    Require(prov.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc, pGuest, execMem, &pNext),
+                            "Re-enter scope before legacy/corrupt restore check");
+                    prov.NoteStateRestoredWithBlob(nullptr, 0U);
+                    prov.Update(updateMem);
+                    Require(hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
+                                eu.SafeStringBaseAssurePc &&
+                                prov.SaveStateBlob(scopeBlob.data(), scopeBlob.size()) == 0U,
+                            "Legacy v0.2.0 empty blob resets scopes and reconciles SafeStringBase::vtable[2] cleanly");
+
+                    // Corrupt activeCount mismatch inside scope payload fails closed.
+                    std::array<uint8_t, 512U> badScope = scopeBlob;
+                    badScope[AlbwRuntimeHooks::kStateBlobHeaderSize + 8U] ^= 0x04U;
+                    restoredRoHooks.NoteStateRestoredWithBlob(badScope.data(), scopeBlobLen);
+                    Require(restoredRoHooks.SafeStringActiveScopeCount() == 0U,
+                            "Corrupt scope activeCount mismatch fails closed with 0 active scopes");
+
+                    // Combined mid-scope + mid-A17-Gulley-walk blob (132 bytes <= 512) round-trips cleanly.
+                    {
+                        constexpr uint32_t kCStageMgr = 0x0B600000U;
+                        constexpr uint32_t kCEventMgr = 0x0B601000U;
+                        constexpr uint32_t kCRailMgr = 0x0B610000U;
+                        constexpr uint32_t kCRailInner = 0x0B611000U;
+                        constexpr uint32_t kCRailsArr = 0x0B630000U;
+                        constexpr uint32_t kCRail7 = 0x0B631000U;
+                        constexpr uint32_t kCRail7Pts = 0x0B631100U;
+                        constexpr uint32_t kCRail7Pt0 = 0x0B631200U;
+                        constexpr uint32_t kCRail7Pt1 = 0x0B631240U;
+                        constexpr uint32_t kCRail8 = 0x0B632000U;
+                        constexpr uint32_t kCRail8Pts = 0x0B632100U;
+                        constexpr uint32_t kCRail8Pt0 = 0x0B632200U;
+                        constexpr uint32_t kCRail8Pt1 = 0x0B632240U;
+                        constexpr uint32_t kCFlow = 0x0B640000U;
+                        constexpr uint32_t kCN8 = 0x0B640200U;
+                        constexpr uint32_t kCN7 = 0x0B640210U;
+                        constexpr uint32_t kCN5 = 0x0B640220U;
+                        constexpr uint32_t kCN9 = 0x0B640230U;
+                        static constexpr std::array<uint32_t, 8> kCFlowPrologue{{
+                            0xE92D4070U, 0xE1A04000U, 0xE59000F0U, 0xE24DD008U,
+                            0xE3A05000U, 0xE1D010BAU, 0xE3510033U, 0x379FF101U,
+                        }};
+                        hostView.Backing.PutU32(eu.FlowRunnerIsEventDoneVtableSlot, eu.FlowRunnerIsEventDoneOrigPc);
+                        for (size_t wi = 0U; wi < kCFlowPrologue.size(); ++wi) {
+                            hostView.Backing.PutU32(eu.FlowRunnerIsEventDoneOrigPc + static_cast<uint32_t>(wi) * 4U,
+                                                    kCFlowPrologue[wi]);
+                        }
+                        hostView.Backing.PutU32(eu.StageMgrStaticPtr, kCStageMgr);
+                        hostView.Backing.PutU8(kCStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 0U);
+                        hostView.Backing.PutS32(kCStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 17);
+                        hostView.Backing.PutU32(eu.EventMgrStaticPtr, kCEventMgr);
+                        hostView.Backing.PutS32(kCEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 1);
+                        hostView.Backing.PutU32(eu.RailMgrStaticPtr, kCRailMgr);
+                        hostView.Backing.PutU32(kCRailMgr + AlbwRuntimeHooks::kRailMgrInnerOffset, kCRailInner);
+                        hostView.Backing.PutU32(kCRailInner + AlbwRuntimeHooks::kRailMgrArrayOffset + 0U, 10U);
+                        hostView.Backing.PutU32(kCRailInner + AlbwRuntimeHooks::kRailMgrArrayOffset + 8U, kCRailsArr);
+                        hostView.Backing.PutU32(kCRailsArr + 7U * 4U, kCRail7);
+                        hostView.Backing.PutU32(kCRailsArr + 8U * 4U, kCRail8);
+                        hostView.Backing.PutU32(kCRail7 + AlbwRuntimeHooks::kRailPointCountOffset, 2U);
+                        hostView.Backing.PutU32(kCRail7 + AlbwRuntimeHooks::kRailPointsPtrOffset, kCRail7Pts);
+                        hostView.Backing.PutU32(kCRail7Pts + 0U, kCRail7Pt0);
+                        hostView.Backing.PutU32(kCRail7Pts + 4U, kCRail7Pt1);
+                        hostView.Backing.PutF32(kCRail7Pt0 + 0x18U, -27.0F);
+                        hostView.Backing.PutF32(kCRail7Pt0 + 0x1CU, 0.0F);
+                        hostView.Backing.PutF32(kCRail7Pt0 + 0x20U, 26.0F);
+                        hostView.Backing.PutF32(kCRail7Pt1 + 0x18U, -26.0F);
+                        hostView.Backing.PutF32(kCRail7Pt1 + 0x1CU, 0.0F);
+                        hostView.Backing.PutF32(kCRail7Pt1 + 0x20U, 26.0F);
+                        hostView.Backing.PutU32(kCRail8 + AlbwRuntimeHooks::kRailPointCountOffset, 2U);
+                        hostView.Backing.PutU32(kCRail8 + AlbwRuntimeHooks::kRailPointsPtrOffset, kCRail8Pts);
+                        hostView.Backing.PutU32(kCRail8Pts + 0U, kCRail8Pt0);
+                        hostView.Backing.PutU32(kCRail8Pts + 4U, kCRail8Pt1);
+                        hostView.Backing.PutF32(kCRail8Pt0 + 0x18U, -28.0F);
+                        hostView.Backing.PutF32(kCRail8Pt0 + 0x1CU, 0.0F);
+                        hostView.Backing.PutF32(kCRail8Pt0 + 0x20U, 29.5F);
+                        hostView.Backing.PutF32(kCRail8Pt1 + 0x18U, -29.0F);
+                        hostView.Backing.PutF32(kCRail8Pt1 + 0x1CU, 0.0F);
+                        hostView.Backing.PutF32(kCRail8Pt1 + 0x20U, 29.5F);
+                        for (const uint32_t nb : {kCN8, kCN7, kCN5, kCN9}) {
+                            for (uint32_t off = 0U; off < 12U; ++off) {
+                                hostView.Backing.PutU8(nb + off, 0U);
+                            }
+                        }
+                        hostView.Backing.PutU8(kCN8 + 0U, 3U);
+                        hostView.Backing.PutU32(kCN8 + 4U, 0x01250007U);
+                        hostView.Backing.PutU16(kCN8 + 10U, 8U);
+                        hostView.Backing.PutU8(kCN7 + 0U, 3U);
+                        hostView.Backing.PutU32(kCN7 + 4U, 45U);
+                        hostView.Backing.PutU16(kCN7 + 10U, 15U);
+                        hostView.Backing.PutU8(kCN5 + 0U, 3U);
+                        hostView.Backing.PutU32(kCN5 + 4U, 0x25010008U);
+                        hostView.Backing.PutU16(kCN5 + 10U, 10U);
+                        hostView.Backing.PutU8(kCN9 + 0U, 1U);
+
+                        AlbwRuntimeHooks bothHooks{};
+                        bothHooks.Update(updateMem, roCfg);
+                        FakeState bs{};
+                        bs.r[14] = 0x004C7770U;
+                        uint32_t bNext = 0U;
+                        Require(bothHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc, bs, execMem, &bNext),
+                                "Combined blob test enters SafeString scope");
+                        FakeState bf{};
+                        bf.r[0] = kCFlow;
+                        hostView.Backing.PutU32(kCFlow + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kCN8);
+                        Require(bothHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, bf, execMem, &bNext),
+                                "Combined blob test arms A17 Gulley");
+                        hostView.Backing.PutU32(kCFlow + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kCN7);
+                        Require(bothHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, bf, execMem, &bNext),
+                                "Combined blob test enters A17 Gulley walk");
+
+                        std::array<uint8_t, 512U> bothBlob{};
+                        const size_t bothLen = bothHooks.SaveStateBlob(bothBlob.data(), bothBlob.size());
+                        Require(bothLen == AlbwRuntimeHooks::kMaxStateBlobSize && bothLen == 132U,
+                                "Combined Scope + A17 Gulley savestate blob serializes exact 132 bytes");
+
+                        AlbwRuntimeHooks bothRestored{};
+                        bothRestored.NoteStateRestoredWithBlob(bothBlob.data(), bothLen);
+                        bothRestored.Update(updateMem, roCfg);
+                        Require(bothRestored.SafeStringActiveScopeCount() == 1U &&
+                                    hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
+                                        AlbwSafeStringAccelerator::kSafeStringAccelHookPc &&
+                                    bothRestored.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc, bs, execMem, &bNext) &&
+                                    bNext == 0x004C7770U &&
+                                    bothRestored.SafeStringActiveScopeCount() == 0U &&
+                                    hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) == eu.SafeStringBaseAssurePc,
+                                "Combined blob restores SafeString scope cleanly alongside A17 Gulley");
+                        hostView.Backing.PutU32(kCFlow + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kCN5);
+                        Require(bothRestored.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, bf, execMem, &bNext) &&
+                                    hostView.Backing.GetU32(kCN7 + 4U) == 45U &&
+                                    hostView.Backing.GetU16(kCN7 + 10U) == 15U &&
+                                    ApproxEqual(std::bit_cast<float>(hostView.Backing.GetU32(kCRail7Pt0 + 0x18U)), -27.0F),
+                                "Combined blob restores A17 Gulley node[7] and Rail 7 cleanly");
+                        hostView.Backing.PutU32(kCFlow + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kCN9);
+                        Require(bothRestored.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, bf, execMem, &bNext) &&
+                                    ApproxEqual(std::bit_cast<float>(hostView.Backing.GetU32(kCRail8Pt1 + 0x18U)), -29.0F) &&
+                                    bothRestored.SaveStateBlob(bothBlob.data(), bothBlob.size()) == 0U,
+                                "Combined blob restores A17 Gulley Rail 8 cleanly and drains blob to 0 bytes");
+                    }
+                    prov.NoteStateRestored();
+                }
             }
         }
 
@@ -11873,6 +12406,30 @@ int main() {
                         stAfterRestore.FlowEventDoneHookPatched &&
                         stAfterRestore.SafeStringAccelVerified,
                     "Real ALBW code.bin recovers FieldMap::calc, FlowRunner::isEventDone, and SafeString hooks cleanly after savestate restore");
+            // Mid-scope savestate blob round-trip on real retail code.bin.
+            {
+                FakeState rSc{};
+                rSc.r[14] = 0x004C4A50U;
+                uint32_t rNext = 0U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc + 7U * 4U,
+                                          rSc, flat, &rNext) &&
+                            rSc.r[14] == AlbwSafeStringAccelerator::kScopeExitBasePc &&
+                            hooks.SafeStringActiveScopeCount() == 1U,
+                        "Real ALBW code.bin enters MapFixed::onCreate scope cleanly");
+                std::array<uint8_t, 512U> realBlob{};
+                const size_t realBlobLen = hooks.SaveStateBlob(realBlob.data(), realBlob.size());
+                Require(realBlobLen == AlbwRuntimeHooks::kStateBlobHeaderSize +
+                                           AlbwSafeStringAccelerator::kScopeStateSize,
+                        "Real ALBW code.bin serializes mid-scope savestate blob");
+                hooks.NoteStateRestoredWithBlob(realBlob.data(), realBlobLen);
+                hooks.Update(flat, cfg);
+                Require(hooks.SafeStringActiveScopeCount() == 1U &&
+                            hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc,
+                                              rSc, flat, &rNext) &&
+                            rNext == 0x004C4A50U &&
+                            hooks.SafeStringActiveScopeCount() == 0U,
+                        "Real ALBW code.bin restores mid-scope savestate blob and returns to exact OrigLr");
+            }
             std::printf("ALBW_REAL_CODE_BIN_TEST region=%s fieldmap=%d flow=%d safestring=%d arch=%d scope_hooks=%u\n",
                         AlbwBuildRegionName(stAfterRestore.Region),
                         stAfterRestore.FieldMapCalcHookPatched ? 1 : 0,

@@ -218,6 +218,19 @@ class AlbwRuntimeHooks {
     static constexpr uint32_t kRailPointPosYOffset = 0x1CU;
     static constexpr uint32_t kRailPointPosZOffset = 0x20U;
     static constexpr uint32_t kA17GulleyWalkMaxFrames = 240U;
+    static constexpr uint32_t kA17GulleyPatchedParam = 0x00250107U;
+    static constexpr uint16_t kA17GulleyPatchedCmd = 8U;
+    static constexpr uint32_t kStateBlobMagic = 0x414C4253U; // "ALBS"
+    static constexpr uint32_t kStateBlobVersion = 1U;
+    static constexpr uint32_t kStateBlobFlagScope = 1U << 0U;
+    static constexpr uint32_t kStateBlobFlagA17Gulley = 1U << 1U;
+    static constexpr size_t kStateBlobHeaderSize = 12U;
+    static constexpr size_t kA17GulleyStateBlobSize = 44U;
+    static constexpr size_t kMaxStateBlobSize =
+        kStateBlobHeaderSize + AlbwSafeStringAccelerator::kScopeStateSize +
+        kA17GulleyStateBlobSize;
+    static_assert(kMaxStateBlobSize <= 512U,
+                  "ALBW savestate blob must fit within Starboard's 512-byte buffer");
     static constexpr int8_t kOctoballWorld = 1;
     static constexpr int32_t kOctoballArea = 38;
 
@@ -586,6 +599,133 @@ class AlbwRuntimeHooks {
     [[nodiscard]] static constexpr bool IsLowHealth(uint8_t hp, uint8_t maxHp) noexcept {
         return hp > 0U && maxHp >= kMinValidMaxHp && maxHp <= kMaxValidMaxHp &&
                hp <= LowHealthThreshold(maxHp);
+    }
+
+    [[nodiscard]] size_t SaveStateBlob(uint8_t* out, size_t capacity) const noexcept {
+        if (out == nullptr) {
+            return 0U;
+        }
+        std::array<uint8_t, AlbwSafeStringAccelerator::kScopeStateSize> scopeBuf{};
+        const size_t scopeBytes =
+            mSafeStringAccel.SaveScopeState(scopeBuf.data(), scopeBuf.size());
+        const bool hasScope = (scopeBytes == AlbwSafeStringAccelerator::kScopeStateSize);
+        const bool hasGulley = (mA17Gulley.State != A17GulleyState::Phase::Idle);
+        if (!hasScope && !hasGulley) {
+            return 0U;
+        }
+        const size_t totalBytes =
+            kStateBlobHeaderSize +
+            (hasScope ? AlbwSafeStringAccelerator::kScopeStateSize : 0U) +
+            (hasGulley ? kA17GulleyStateBlobSize : 0U);
+        if (capacity < totalBytes) {
+            return 0U;
+        }
+        uint32_t flags = 0U;
+        if (hasScope) {
+            flags |= kStateBlobFlagScope;
+        }
+        if (hasGulley) {
+            flags |= kStateBlobFlagA17Gulley;
+        }
+        StarboardCtr::WriteLe32(out + 0U, kStateBlobMagic);
+        StarboardCtr::WriteLe32(out + 4U, kStateBlobVersion);
+        StarboardCtr::WriteLe32(out + 8U, flags);
+        size_t pos = kStateBlobHeaderSize;
+        if (hasScope) {
+            std::memcpy(out + pos, scopeBuf.data(), scopeBytes);
+            pos += scopeBytes;
+        }
+        if (hasGulley) {
+            uint8_t gFlags = 0U;
+            if (mA17Gulley.NodePatched) gFlags |= 1U << 0U;
+            if (mA17Gulley.Rail7Patched) gFlags |= 1U << 1U;
+            if (mA17Gulley.Rail8Patched) gFlags |= 1U << 2U;
+            if (mA17Gulley.NodeCmdPatched) gFlags |= 1U << 3U;
+            out[pos + 0U] = static_cast<uint8_t>(mA17Gulley.State);
+            out[pos + 1U] = gFlags;
+            StarboardCtr::WriteLe16(out + pos + 2U, mA17Gulley.OrigCmd);
+            StarboardCtr::WriteLe32(out + pos + 4U, mA17Gulley.NodePtr);
+            StarboardCtr::WriteLe32(out + pos + 8U, mA17Gulley.OrigParam);
+            StarboardCtr::WriteLe32(out + pos + 12U, mA17Gulley.Rail7Pt0XAddr);
+            StarboardCtr::WriteLe32(out + pos + 16U, mA17Gulley.OrigRail7Pt0XRaw);
+            StarboardCtr::WriteLe32(out + pos + 20U, mA17Gulley.PatchedRail7Pt0XRaw);
+            StarboardCtr::WriteLe32(out + pos + 24U, mA17Gulley.Rail8Pt1XAddr);
+            StarboardCtr::WriteLe32(out + pos + 28U, mA17Gulley.OrigRail8Pt1XRaw);
+            StarboardCtr::WriteLe32(out + pos + 32U, mA17Gulley.PatchedRail8Pt1XRaw);
+            StarboardCtr::WriteLe32(out + pos + 36U, mA17Gulley.WalkFrames);
+            StarboardCtr::WriteLe32(out + pos + 40U, mA17Gulley.PostWalkFrames);
+            pos += kA17GulleyStateBlobSize;
+        }
+        return pos;
+    }
+
+    void NoteStateRestoredWithBlob(const uint8_t* data, size_t size) noexcept {
+        NoteStateRestored();
+        if (data == nullptr || size < kStateBlobHeaderSize) {
+            return;
+        }
+        const uint32_t magic = StarboardCtr::ReadLe32(data + 0U);
+        const uint32_t version = StarboardCtr::ReadLe32(data + 4U);
+        const uint32_t flags = StarboardCtr::ReadLe32(data + 8U);
+        const uint32_t knownMask = kStateBlobFlagScope | kStateBlobFlagA17Gulley;
+        if (magic != kStateBlobMagic || version != kStateBlobVersion ||
+            (flags & ~knownMask) != 0U) {
+            return;
+        }
+        const bool hasScope = (flags & kStateBlobFlagScope) != 0U;
+        const bool hasGulley = (flags & kStateBlobFlagA17Gulley) != 0U;
+        const size_t expectedSize =
+            kStateBlobHeaderSize +
+            (hasScope ? AlbwSafeStringAccelerator::kScopeStateSize : 0U) +
+            (hasGulley ? kA17GulleyStateBlobSize : 0U);
+        if (size != expectedSize) {
+            return;
+        }
+        size_t pos = kStateBlobHeaderSize;
+        if (hasScope) {
+            if (!mSafeStringAccel.RestoreScopeState(data + pos,
+                                                    AlbwSafeStringAccelerator::kScopeStateSize)) {
+                return;
+            }
+            pos += AlbwSafeStringAccelerator::kScopeStateSize;
+        }
+        if (hasGulley) {
+            const uint8_t stateRaw = data[pos + 0U];
+            const uint8_t gFlags = data[pos + 1U];
+            if (stateRaw < static_cast<uint8_t>(A17GulleyState::Phase::Armed) ||
+                stateRaw > static_cast<uint8_t>(A17GulleyState::Phase::RestoringRail8) ||
+                (gFlags & ~0x0FU) != 0U) {
+                mSafeStringAccel.NoteStateRestored();
+                mA17Gulley = {};
+                return;
+            }
+            A17GulleyState parsed{};
+            parsed.State = static_cast<A17GulleyState::Phase>(stateRaw);
+            parsed.NodePatched = (gFlags & (1U << 0U)) != 0U;
+            parsed.Rail7Patched = (gFlags & (1U << 1U)) != 0U;
+            parsed.Rail8Patched = (gFlags & (1U << 2U)) != 0U;
+            parsed.NodeCmdPatched = (gFlags & (1U << 3U)) != 0U;
+            parsed.OrigCmd = StarboardCtr::ReadLe16(data + pos + 2U);
+            parsed.NodePtr = StarboardCtr::ReadLe32(data + pos + 4U);
+            parsed.OrigParam = StarboardCtr::ReadLe32(data + pos + 8U);
+            parsed.Rail7Pt0XAddr = StarboardCtr::ReadLe32(data + pos + 12U);
+            parsed.OrigRail7Pt0XRaw = StarboardCtr::ReadLe32(data + pos + 16U);
+            parsed.PatchedRail7Pt0XRaw = StarboardCtr::ReadLe32(data + pos + 20U);
+            parsed.Rail8Pt1XAddr = StarboardCtr::ReadLe32(data + pos + 24U);
+            parsed.OrigRail8Pt1XRaw = StarboardCtr::ReadLe32(data + pos + 28U);
+            parsed.PatchedRail8Pt1XRaw = StarboardCtr::ReadLe32(data + pos + 32U);
+            parsed.WalkFrames = StarboardCtr::ReadLe32(data + pos + 36U);
+            parsed.PostWalkFrames = StarboardCtr::ReadLe32(data + pos + 40U);
+            if ((parsed.NodeCmdPatched && !parsed.NodePatched) ||
+                (parsed.NodePatched && !IsValidHeapPtr(parsed.NodePtr)) ||
+                (parsed.Rail7Patched && !IsValidHeapPtr(parsed.Rail7Pt0XAddr)) ||
+                (parsed.Rail8Patched && !IsValidHeapPtr(parsed.Rail8Pt1XAddr))) {
+                mSafeStringAccel.NoteStateRestored();
+                mA17Gulley = {};
+                return;
+            }
+            mA17Gulley = parsed;
+        }
     }
 
     void NoteStateRestored() noexcept {
@@ -3478,13 +3618,31 @@ class AlbwRuntimeHooks {
 
     template <typename Memory>
     void RestoreA17GulleyNodeAndRail7(Memory& memory) noexcept {
-        if (mA17Gulley.NodePatched && IsValidHeapPtr(mA17Gulley.NodePtr)) {
-            (void)WriteHostU32(memory, mA17Gulley.NodePtr + 4U, mA17Gulley.OrigParam);
-            (void)WriteHostU16(memory, mA17Gulley.NodePtr + 10U, mA17Gulley.OrigCmd);
+        if (mA17Gulley.NodePatched && IsValidHeapPtr(mA17Gulley.NodePtr) &&
+            memory.IsMapped(mA17Gulley.NodePtr, 12U)) {
+            uint32_t curParam = 0U;
+            uint16_t curCmd = 0U;
+            if (ReadU32(memory, mA17Gulley.NodePtr + 4U, curParam) &&
+                ReadU16(memory, mA17Gulley.NodePtr + 10U, curCmd)) {
+                if (mA17Gulley.NodeCmdPatched) {
+                    if (curParam == kA17GulleyPatchedParam && curCmd == kA17GulleyPatchedCmd) {
+                        (void)WriteHostU32(memory, mA17Gulley.NodePtr + 4U, mA17Gulley.OrigParam);
+                        (void)WriteHostU16(memory, mA17Gulley.NodePtr + 10U, mA17Gulley.OrigCmd);
+                    }
+                } else if (curParam == kA17GulleyPatchedParam && curCmd == mA17Gulley.OrigCmd) {
+                    (void)WriteHostU32(memory, mA17Gulley.NodePtr + 4U, mA17Gulley.OrigParam);
+                }
+            }
         }
         mA17Gulley.NodePatched = false;
-        if (mA17Gulley.Rail7Patched && IsValidHeapPtr(mA17Gulley.Rail7Pt0XAddr)) {
-            (void)WriteHostU32(memory, mA17Gulley.Rail7Pt0XAddr, mA17Gulley.OrigRail7Pt0XRaw);
+        mA17Gulley.NodeCmdPatched = false;
+        if (mA17Gulley.Rail7Patched && IsValidHeapPtr(mA17Gulley.Rail7Pt0XAddr) &&
+            memory.IsMapped(mA17Gulley.Rail7Pt0XAddr, 4U)) {
+            uint32_t curR7 = 0U;
+            if (ReadU32(memory, mA17Gulley.Rail7Pt0XAddr, curR7) &&
+                curR7 == mA17Gulley.PatchedRail7Pt0XRaw) {
+                (void)WriteHostU32(memory, mA17Gulley.Rail7Pt0XAddr, mA17Gulley.OrigRail7Pt0XRaw);
+            }
         }
         mA17Gulley.Rail7Patched = false;
     }
@@ -3492,8 +3650,13 @@ class AlbwRuntimeHooks {
     template <typename Memory>
     void RestoreA17GulleyAll(Memory& memory) noexcept {
         RestoreA17GulleyNodeAndRail7(memory);
-        if (mA17Gulley.Rail8Patched && IsValidHeapPtr(mA17Gulley.Rail8Pt1XAddr)) {
-            (void)WriteHostU32(memory, mA17Gulley.Rail8Pt1XAddr, mA17Gulley.OrigRail8Pt1XRaw);
+        if (mA17Gulley.Rail8Patched && IsValidHeapPtr(mA17Gulley.Rail8Pt1XAddr) &&
+            memory.IsMapped(mA17Gulley.Rail8Pt1XAddr, 4U)) {
+            uint32_t curR8 = 0U;
+            if (ReadU32(memory, mA17Gulley.Rail8Pt1XAddr, curR8) &&
+                curR8 == mA17Gulley.PatchedRail8Pt1XRaw) {
+                (void)WriteHostU32(memory, mA17Gulley.Rail8Pt1XAddr, mA17Gulley.OrigRail8Pt1XRaw);
+            }
         }
         mA17Gulley = {};
     }
@@ -3505,7 +3668,15 @@ class AlbwRuntimeHooks {
         }
         int8_t world = -1;
         int32_t area = -1;
-        const bool inA17 = ReadStageWorld(memory, world, &area) && (world == 0) && (area == 17);
+        const bool stageOk = ReadStageWorld(memory, world, &area);
+        if (!stageOk || world != 0 || IsNonMainGameTask(memory)) {
+            // Left FieldLight completely (Title, File Select, indoor, dungeon,
+            // Lorule, etc.): A17's stage heap is destroyed, so drop host state
+            // without writing any bytes to guest RAM.
+            mA17Gulley = {};
+            return;
+        }
+        const bool inA17 = (area == 17);
         if (!inA17) {
             RestoreA17GulleyAll(memory);
             return;
@@ -3538,7 +3709,14 @@ class AlbwRuntimeHooks {
 
         int8_t world = -1;
         int32_t area = -1;
-        if (!ReadStageWorld(memory, world, &area) || world != 0 || area != 17) {
+        const bool stageOk = ReadStageWorld(memory, world, &area);
+        if (!stageOk || world != 0 || IsNonMainGameTask(memory)) {
+            if (mA17Gulley.State != A17GulleyState::Phase::Idle) {
+                mA17Gulley = {};
+            }
+            return branchOrig();
+        }
+        if (area != 17) {
             if (mA17Gulley.State != A17GulleyState::Phase::Idle) {
                 RestoreA17GulleyAll(memory);
             }
@@ -3631,10 +3809,13 @@ class AlbwRuntimeHooks {
             uint32_t r7Pt1XAddr = 0U, r7Pt1XRaw = 0U;
             uint32_t r8Pt0XAddr = 0U, r8Pt0XRaw = 0U;
             uint32_t r8Pt1XAddr = 0U, r8Pt1XRaw = 0U;
-            if (readRailPointXAddr(7U, 0U, -27.0F, 0.0F, 26.0F, r7Pt0XAddr, r7Pt0XRaw) &&
+            if (memory.IsMapped(nodePtr, 12U) &&
+                readRailPointXAddr(7U, 0U, -27.0F, 0.0F, 26.0F, r7Pt0XAddr, r7Pt0XRaw) &&
                 readRailPointXAddr(7U, 1U, -26.0F, 0.0F, 26.0F, r7Pt1XAddr, r7Pt1XRaw) &&
                 readRailPointXAddr(8U, 0U, -28.0F, 0.0F, 29.5F, r8Pt0XAddr, r8Pt0XRaw) &&
-                readRailPointXAddr(8U, 1U, -29.0F, 0.0F, 29.5F, r8Pt1XAddr, r8Pt1XRaw)) {
+                readRailPointXAddr(8U, 1U, -29.0F, 0.0F, 29.5F, r8Pt1XAddr, r8Pt1XRaw) &&
+                memory.IsMapped(r7Pt0XAddr, 4U) &&
+                memory.IsMapped(r8Pt1XAddr, 4U)) {
                 const float effZoom = std::clamp(mActiveTargetZoom, 0.55F, 1.25F);
                 const float leftEdgeX = std::max(-32.0F, -14.5F - 12.6F / effZoom);
                 const float exitTargetX = std::min(-29.5F, leftEdgeX - 2.5F);
@@ -3647,18 +3828,20 @@ class AlbwRuntimeHooks {
                 mA17Gulley.OrigCmd = cmd;
                 mA17Gulley.Rail7Pt0XAddr = r7Pt0XAddr;
                 mA17Gulley.OrigRail7Pt0XRaw = r7Pt0XRaw;
+                mA17Gulley.PatchedRail7Pt0XRaw = exitTargetRaw;
                 mA17Gulley.Rail8Pt1XAddr = r8Pt1XAddr;
                 mA17Gulley.OrigRail8Pt1XRaw = r8Pt1XRaw;
+                mA17Gulley.PatchedRail8Pt1XRaw = rail8TargetRaw;
 
                 const bool okR7 = WriteHostU32(memory, r7Pt0XAddr, exitTargetRaw);
                 mA17Gulley.Rail7Patched = okR7;
                 const bool okR8 = okR7 && WriteHostU32(memory, r8Pt1XAddr, rail8TargetRaw);
                 mA17Gulley.Rail8Patched = okR8;
-                const bool okNode = okR8 &&
-                                    WriteHostU32(memory, nodePtr + 4U, 0x00250107U) &&
-                                    WriteHostU16(memory, nodePtr + 10U, 8U);
-                mA17Gulley.NodePatched = okNode;
-                if (okNode) {
+                const bool okParam = okR8 && WriteHostU32(memory, nodePtr + 4U, kA17GulleyPatchedParam);
+                mA17Gulley.NodePatched = okParam;
+                const bool okCmd = okParam && WriteHostU16(memory, nodePtr + 10U, kA17GulleyPatchedCmd);
+                mA17Gulley.NodeCmdPatched = okCmd;
+                if (okCmd) {
                     mA17Gulley.State = A17GulleyState::Phase::Walking;
                     mA17Gulley.WalkFrames = 0U;
                     ++mStats.A17GulleyWalkRedirects;
@@ -6948,11 +7131,14 @@ class AlbwRuntimeHooks {
         uint32_t OrigParam = 0U;
         uint16_t OrigCmd = 0U;
         bool NodePatched = false;
+        bool NodeCmdPatched = false;
         uint32_t Rail7Pt0XAddr = 0U;
         uint32_t OrigRail7Pt0XRaw = 0U;
+        uint32_t PatchedRail7Pt0XRaw = 0U;
         bool Rail7Patched = false;
         uint32_t Rail8Pt1XAddr = 0U;
         uint32_t OrigRail8Pt1XRaw = 0U;
+        uint32_t PatchedRail8Pt1XRaw = 0U;
         bool Rail8Patched = false;
         uint32_t WalkFrames = 0U;
         uint32_t PostWalkFrames = 0U;
@@ -7150,6 +7336,12 @@ inline void OnAlbwRuntimeSettingChanged(std::string_view key, int valueIndex) no
     provider.ResetIdleState = []() noexcept {};
     provider.NoteStateRestored = []() noexcept {
         detail::RuntimeState().Engine.NoteStateRestored();
+    };
+    provider.SaveStateBlob = [](uint8_t* out, size_t capacity) noexcept -> size_t {
+        return detail::RuntimeState().Engine.SaveStateBlob(out, capacity);
+    };
+    provider.NoteStateRestoredWithBlob = [](const uint8_t* data, size_t size) noexcept {
+        detail::RuntimeState().Engine.NoteStateRestoredWithBlob(data, size);
     };
     provider.Update = [](const StarboardCtr::TitleCheatMemory& memory) noexcept {
         auto& st = detail::RuntimeState();
