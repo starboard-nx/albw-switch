@@ -743,24 +743,138 @@ void TestRevisionAndRandomBehaviour() {
     }
 }
 
+void TestDeleteButtonIconTransforms() {
+    constexpr uint64_t kLeftFg = 0xE0497D6DD625A22FULL;
+    constexpr uint64_t kLeftBg = 0xC41CF54484BABBD2ULL;
+    constexpr uint64_t kRightFg = 0xB2DF87916FA2C729ULL;
+    constexpr uint64_t kRightBg = 0x5AA1B4F6602B26AEULL;
+
+    AlbwTextureCosmetics cosmetics;
+    Require(cosmetics.TriggersAsShoulders(),
+            "TriggersAsShoulders defaults to true matching DefaultTriggersAsShoulders");
+    Require(cosmetics.HasActiveTransform(),
+            "HasActiveTransform is true when TriggersAsShoulders is active");
+    for (const uint64_t h : {kLeftFg, kLeftBg, kRightFg, kRightBg}) {
+        Require(cosmetics.MatchesTexture(h, 0U),
+                "MatchesTexture recognizes File Select DeleteCommand icon hash");
+    }
+
+    // Verify revision bumps strictly on state transitions and stays silent on no-ops.
+    const uint64_t rev0 = cosmetics.Revision();
+    cosmetics.SetTriggersAsShoulders(true);
+    Require(cosmetics.Revision() == rev0, "redundant SetTriggersAsShoulders(true) does not bump Revision");
+    cosmetics.SetTriggersAsShoulders(false);
+    Require(cosmetics.Revision() == rev0 + 1U, "SetTriggersAsShoulders(false) bumps Revision");
+    Require(!cosmetics.HasActiveTransform(),
+            "HasActiveTransform is false when presets are Default and TriggersAsShoulders is false");
+    cosmetics.SetTriggersAsShoulders(false);
+    Require(cosmetics.Revision() == rev0 + 1U, "redundant SetTriggersAsShoulders(false) does not bump Revision");
+
+    // Disabled state must be a strict byte-for-byte no-op on all 4 icons.
+    for (const uint64_t h : {kLeftFg, kLeftBg, kRightFg, kRightBg}) {
+        std::vector<uint8_t> buf(64U * 64U * 4U, 0x5AU);
+        const std::vector<uint8_t> orig = buf;
+        cosmetics.TransformRgba8(h, 0U, 64U, 64U, buf.data());
+        Require(buf == orig, "DeleteCommand transform is a byte-for-byte no-op when TriggersAsShoulders is false");
+    }
+
+    // Re-enable and verify crisp [ZL]/[ZR] SDF glyph rendering at both 64x64 and 256x256.
+    cosmetics.SetTriggersAsShoulders(true);
+    Require(cosmetics.Revision() == rev0 + 2U, "SetTriggersAsShoulders(true) bumps Revision");
+
+    for (const uint32_t dim : {64U, 256U}) {
+        const uint32_t scale = dim / 64U;
+        const auto sample = [&](const std::vector<uint8_t>& buf, uint32_t tx64, uint32_t ty64) -> const uint8_t* {
+            const uint32_t x = tx64 * scale + scale / 2U;
+            const uint32_t y = ty64 * scale + scale / 2U;
+            return buf.data() + ((static_cast<size_t>(y) * dim + x) * 4U);
+        };
+
+        // Foreground L (ZL) & R (ZR): preserve outer pill border, render bright white strokes + dark rim.
+        for (const uint64_t h : {kLeftFg, kRightFg}) {
+            std::vector<uint8_t> buf(static_cast<size_t>(dim) * dim * 4U, 0U);
+            // Sentinel outer pill border texel at (tx=56, ty=24) and (tx=25, ty=24).
+            for (const uint32_t bx : {25U, 56U}) {
+                const uint32_t x = bx * scale + scale / 2U;
+                const uint32_t y = 24U * scale + scale / 2U;
+                uint8_t* p = buf.data() + ((static_cast<size_t>(y) * dim + x) * 4U);
+                p[0] = 0xAAU; p[1] = 0xBBU; p[2] = 0xCCU; p[3] = 0xDDU;
+            }
+            cosmetics.TransformRgba8(h, 0U, dim, dim, buf.data());
+            const uint8_t* topBorder = sample(buf, 56U, 24U);
+            const uint8_t* botBorder = sample(buf, 25U, 24U);
+            Require(topBorder[0] == 0xAAU && topBorder[1] == 0xBBU && topBorder[2] == 0xCCU && topBorder[3] == 0xDDU &&
+                        botBorder[0] == 0xAAU && botBorder[1] == 0xBBU && botBorder[2] == 0xCCU && botBorder[3] == 0xDDU,
+                    "DeleteCommand foreground transform preserves outer pill border pixels untouched");
+
+            // 'Z' top horizontal bar around (tx=47, ty=20): white core.
+            const uint8_t* zTop = sample(buf, 47U, 20U);
+            Require(zTop[0] >= 220U && zTop[1] >= 220U && zTop[2] >= 220U && zTop[3] >= 240U,
+                    "DeleteCommand foreground renders crisp white Z stroke");
+            // Open gap between Z diagonal and L/R stem at (tx=40, ty=23): fully transparent,
+            // and dark outline rim at (tx=40, ty=24) has zero white bleed between letters.
+            const uint8_t* gap = sample(buf, 40U, 23U);
+            const uint8_t* rim = sample(buf, 40U, 24U);
+            Require(gap[3] == 0U && rim[0] <= 40U,
+                    "DeleteCommand foreground leaves clean gap and dark rim between Z and L/R");
+
+            if (h == kLeftFg) {
+                // 'L' vertical stem at (tx=40, ty=26) is white; upper-right open air at (tx=45, ty=31) is clear.
+                const uint8_t* lStem = sample(buf, 40U, 26U);
+                const uint8_t* lAir = sample(buf, 45U, 31U);
+                Require(lStem[0] >= 220U && lStem[3] >= 240U && lAir[3] == 0U,
+                        "DeleteCommandL renders distinct L glyph right of Z");
+            } else {
+                // 'R' vertical stem at (tx=40, ty=26) and bowl right edge at (tx=43, ty=32) are white.
+                const uint8_t* rStem = sample(buf, 40U, 26U);
+                const uint8_t* rBowl = sample(buf, 43U, 32U);
+                Require(rStem[0] >= 220U && rStem[3] >= 240U &&
+                            rBowl[0] >= 200U && rBowl[3] >= 240U,
+                        "DeleteCommandR renders distinct R glyph right of Z");
+            }
+        }
+
+        // Backing LB (white RGB + glow alpha) & RB (black RGB + glow alpha).
+        for (const uint64_t h : {kLeftBg, kRightBg}) {
+            std::vector<uint8_t> buf(static_cast<size_t>(dim) * dim * 4U, 0U);
+            cosmetics.TransformRgba8(h, 0U, dim, dim, buf.data());
+            const uint8_t* zGlow = sample(buf, 47U, 20U);
+            const uint8_t expectedRgb = (h == kLeftBg) ? 255U : 0U;
+            Require(zGlow[0] == expectedRgb && zGlow[1] == expectedRgb &&
+                        zGlow[2] == expectedRgb && zGlow[3] >= 240U,
+                    "DeleteCommand backing preserves native RGB luma and draws ZL/ZR glow silhouette");
+        }
+    }
+}
+
 void TestGlobalHooksWiring() {
     GlobalAlbwTextureCosmetics().Reset();
+    GlobalAlbwTextureCosmetics().SetTriggersAsShoulders(false);
 
     const auto hooks = MakeAlbwTextureColorTransformHooks();
     Require(hooks.Active(), "MakeAlbwTextureColorTransformHooks returns active hooks");
     Require(!hooks.NeedsLegacyHash, "ALBW cosmetics do not require legacy hash");
     Require(hooks.HasActiveTransform != nullptr, "HasActiveTransform callback is wired");
-    Require(!hooks.HasActiveTransform(), "HasActiveTransform is false when both presets are Default");
+    Require(!hooks.HasActiveTransform(),
+            "HasActiveTransform is false when presets are Default and TriggersAsShoulders is false");
+    GlobalAlbwTextureCosmetics().SetTriggersAsShoulders(true);
+    Require(hooks.HasActiveTransform(),
+            "HasActiveTransform is true when TriggersAsShoulders is enabled");
+    GlobalAlbwTextureCosmetics().SetTriggersAsShoulders(false);
     GlobalAlbwTextureCosmetics().SetTunicPreset(AlbwColorPreset::Red);
     Require(hooks.HasActiveTransform(), "HasActiveTransform is true when tunic preset is non-Default");
     GlobalAlbwTextureCosmetics().Reset();
-    Require(!hooks.HasActiveTransform(), "HasActiveTransform returns false after Reset");
+    GlobalAlbwTextureCosmetics().SetTriggersAsShoulders(false);
+    Require(!hooks.HasActiveTransform(), "HasActiveTransform returns false after Reset + triggers off");
     GlobalAlbwTextureCosmetics().SetCapPreset(AlbwColorPreset::Blue);
     Require(hooks.HasActiveTransform(), "HasActiveTransform is true when cap preset is non-Default");
     GlobalAlbwTextureCosmetics().Reset();
-    Require(!hooks.HasActiveTransform(), "HasActiveTransform is false again after cap Reset");
+    GlobalAlbwTextureCosmetics().SetTriggersAsShoulders(false);
+    Require(!hooks.HasActiveTransform(), "HasActiveTransform is false again after cap Reset + triggers off");
     Require(hooks.MatchesTexture(0x7FA65CC68AD0E538ULL, 0U),
             "global MatchesTexture matches verified hash");
+    Require(hooks.MatchesTexture(0xE0497D6DD625A22FULL, 0U),
+            "global MatchesTexture matches DeleteCommandL hash");
     Require(!hooks.MatchesTexture(0x123456789ABCDEF0ULL, 0U),
             "global MatchesTexture rejects unknown hash");
 
@@ -793,6 +907,7 @@ int main() {
     TestAllChromaticPresets();
     TestRealMailClothStaysVivid();
     TestRevisionAndRandomBehaviour();
+    TestDeleteButtonIconTransforms();
     TestGlobalHooksWiring();
 
     if (gFailures != 0) {

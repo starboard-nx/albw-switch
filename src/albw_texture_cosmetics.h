@@ -1,12 +1,12 @@
 #pragma once
 
-// A Link Between Worlds texture hash aliases and upload-time tunic/cap colour
-// cosmetics for starboard-ctr.
+// A Link Between Worlds texture hash aliases, upload-time tunic/cap colour
+// cosmetics, and Switch ZL/ZR File Select button glyph transforms for
+// starboard-ctr.
 //
 // Keeps all per-title texture hashes, UV region masks, colour presets, and
 // Appearance settings metadata isolated inside the game repository. Operates
-// on decoded RGBA8 buffers (both native and HD texture packs) without ever
-// modifying the alpha channel.
+// on decoded RGBA8 buffers (both native and HD texture packs).
 
 #include "starboard_title_hooks.h"
 
@@ -228,6 +228,67 @@ static_assert([]() constexpr {
     }
     if (legacyHash != 0U && legacyHash != nativeHash) {
         return FindAlbwRecolorTextureByHash(legacyHash);
+    }
+    return nullptr;
+}
+
+enum class AlbwDeleteButtonIconKind : uint8_t {
+    LeftFg = 0U,
+    LeftBg = 1U,
+    RightFg = 2U,
+    RightBg = 3U,
+};
+
+struct AlbwDeleteButtonIcon {
+    uint64_t Hash = 0U;
+    AlbwDeleteButtonIconKind Kind = AlbwDeleteButtonIconKind::LeftFg;
+};
+
+// File Select delete-confirmation shoulder button icons (Archive/Lyt_Menu.arc:
+// DeleteCommandL/LB/R/RB.bflim). Hashes are identical across EUR/USA/JPN.
+// Sorted strictly ascending by Hash for O(log N) lookup.
+inline constexpr std::array<AlbwDeleteButtonIcon, 4> kAlbwDeleteButtonIcons{{
+    {0x5AA1B4F6602B26AEULL, AlbwDeleteButtonIconKind::RightBg}, // DeleteCommandRB.bflim (A4)
+    {0xB2DF87916FA2C729ULL, AlbwDeleteButtonIconKind::RightFg}, // DeleteCommandR.bflim  (LA4)
+    {0xC41CF54484BABBD2ULL, AlbwDeleteButtonIconKind::LeftBg},  // DeleteCommandLB.bflim (LA4)
+    {0xE0497D6DD625A22FULL, AlbwDeleteButtonIconKind::LeftFg},  // DeleteCommandL.bflim  (LA4)
+}};
+
+static_assert([]() constexpr {
+    for (size_t i = 0U; i < kAlbwDeleteButtonIcons.size(); ++i) {
+        if (kAlbwDeleteButtonIcons[i].Hash == 0U) {
+            return false;
+        }
+        if (i > 0U && kAlbwDeleteButtonIcons[i - 1U].Hash >= kAlbwDeleteButtonIcons[i].Hash) {
+            return false;
+        }
+    }
+    return true;
+}(), "kAlbwDeleteButtonIcons must be non-zero and strictly sorted ascending by Hash");
+
+[[nodiscard]] inline const AlbwDeleteButtonIcon* FindAlbwDeleteButtonIconByHash(
+    uint64_t hash) noexcept {
+    if (hash == 0U) {
+        return nullptr;
+    }
+    const auto it = std::lower_bound(
+        kAlbwDeleteButtonIcons.begin(), kAlbwDeleteButtonIcons.end(), hash,
+        [](const AlbwDeleteButtonIcon& entry, uint64_t target) noexcept {
+            return entry.Hash < target;
+        });
+    if (it != kAlbwDeleteButtonIcons.end() && it->Hash == hash) {
+        return &(*it);
+    }
+    return nullptr;
+}
+
+[[nodiscard]] inline const AlbwDeleteButtonIcon* FindAlbwDeleteButtonIcon(
+    uint64_t nativeHash, uint64_t legacyHash) noexcept {
+    if (const auto* entry = FindAlbwDeleteButtonIconByHash(nativeHash)) {
+        return entry;
+    }
+    if (legacyHash != 0U && legacyHash != nativeHash) {
+        return FindAlbwDeleteButtonIconByHash(legacyHash);
     }
     return nullptr;
 }
@@ -613,6 +674,17 @@ public:
         ApplyPreset(mCapSlot, SanitizePreset(preset));
     }
 
+    [[nodiscard]] bool TriggersAsShoulders() const noexcept {
+        return mTriggersAsShoulders.load(std::memory_order_acquire);
+    }
+
+    void SetTriggersAsShoulders(bool enabled) noexcept {
+        const bool prev = mTriggersAsShoulders.exchange(enabled, std::memory_order_acq_rel);
+        if (prev != enabled) {
+            mRevision.fetch_add(1U, std::memory_order_acq_rel);
+        }
+    }
+
     void OnSettingChanged(std::string_view key, int valueIndex) noexcept {
         const AlbwColorPreset preset = PresetFromIndex(valueIndex);
         if (key == "tunic_color") {
@@ -625,23 +697,25 @@ public:
     void Reset() noexcept {
         SetTunicPreset(AlbwColorPreset::Default);
         SetCapPreset(AlbwColorPreset::Default);
+        SetTriggersAsShoulders(true);
     }
 
-    // Always returns true for every texture in kAlbwRecolorTextures (even when
-    // both presets are Default) so GPU backends tag uploaded textures as
-    // colour-transform-matched and hot-reload them immediately on change.
+    // Always returns true for every matched cloth or delete-button texture
+    // so GPU backends tag uploaded textures as transform-matched and
+    // hot-reload them immediately on preset or control-layout change.
     [[nodiscard]] bool MatchesTexture(uint64_t nativeHash, uint64_t legacyHash) const noexcept {
-        return FindAlbwRecolorTexture(nativeHash, legacyHash) != nullptr;
+        return FindAlbwRecolorTexture(nativeHash, legacyHash) != nullptr ||
+               FindAlbwDeleteButtonIcon(nativeHash, legacyHash) != nullptr;
     }
 
-    // False when both presets are Default so GPU upload paths skip allocating
-    // temporary buffers and regenerating mipmaps while still tagging matched
-    // textures for instant hot-reload when a preset changes later.
+    // False when tunic/cap presets are Default and triggers-as-shoulders is
+    // disabled so GPU upload paths can skip extra transform copies.
     [[nodiscard]] bool HasActiveTransform() const noexcept {
         const SlotState tunicState = UnpackSlotState(mTunicSlot.load(std::memory_order_acquire));
         const SlotState capState = UnpackSlotState(mCapSlot.load(std::memory_order_acquire));
         return tunicState.Preset != AlbwColorPreset::Default ||
-               capState.Preset != AlbwColorPreset::Default;
+               capState.Preset != AlbwColorPreset::Default ||
+               mTriggersAsShoulders.load(std::memory_order_acquire);
     }
 
     void TransformRgba8(uint64_t nativeHash,
@@ -650,6 +724,12 @@ public:
                         uint32_t height,
                         uint8_t* rgba8) const noexcept {
         if (rgba8 == nullptr || width == 0U || height == 0U) {
+            return;
+        }
+        if (const AlbwDeleteButtonIcon* icon = FindAlbwDeleteButtonIcon(nativeHash, legacyHash)) {
+            if (mTriggersAsShoulders.load(std::memory_order_acquire)) {
+                TransformDeleteButtonIcon(width, height, rgba8, icon->Kind);
+            }
             return;
         }
         const AlbwRecolorTexture* entry = FindAlbwRecolorTexture(nativeHash, legacyHash);
@@ -951,10 +1031,120 @@ private:
         }
     }
 
+    [[nodiscard]] static float DistToSegment(
+        float px, float py, float ax, float ay, float bx, float by) noexcept {
+        const float vx = bx - ax;
+        const float vy = by - ay;
+        const float denom = vx * vx + vy * vy;
+        const float t =
+            (denom <= 1.0e-8F) ? 0.0F : std::clamp(((px - ax) * vx + (py - ay) * vy) / denom, 0.0F, 1.0F);
+        return std::hypot(px - (ax + t * vx), py - (ay + t * vy));
+    }
+
+    [[nodiscard]] static float DistToRightSemiArc(
+        float px, float py, float cx, float cy, float r) noexcept {
+        if (px >= cx) {
+            return std::fabs(std::hypot(px - cx, py - cy) - r);
+        }
+        return std::min(std::hypot(px - cx, py - (cy + r)), std::hypot(px - cx, py - (cy - r)));
+    }
+
+    [[nodiscard]] static float DeleteGlyphSdf(float lx, float ly, bool isRight) noexcept {
+        // Upright 'Z' on left: lx in [-7.8, -1.7], ly in [-6.8, +6.8].
+        const float dz = std::min({
+            DistToSegment(lx, ly, -7.8F, 6.8F, -1.7F, 6.8F),
+            DistToSegment(lx, ly, -1.8F, 6.6F, -7.7F, -6.6F),
+            DistToSegment(lx, ly, -7.8F, -6.8F, -1.7F, -6.8F),
+        });
+        if (!isRight) {
+            // Upright 'L' on right: lx in [+2.1, +7.8], ly in [-6.8, +6.8].
+            const float dl = std::min(
+                DistToSegment(lx, ly, 2.1F, 6.8F, 2.1F, -6.8F),
+                DistToSegment(lx, ly, 2.1F, -6.8F, 7.8F, -6.8F));
+            return std::min(dz, dl);
+        }
+        // Upright 'R' on right: lx in [+1.9, +7.8], ly in [-6.8, +6.8].
+        const float dr = std::min({
+            DistToSegment(lx, ly, 1.9F, 6.8F, 1.9F, -6.8F),
+            DistToSegment(lx, ly, 1.9F, 6.8F, 4.9F, 6.8F),
+            DistToSegment(lx, ly, 1.9F, 0.2F, 4.9F, 0.2F),
+            DistToRightSemiArc(lx, ly, 4.9F, 3.5F, 3.3F),
+            DistToSegment(lx, ly, 4.6F, 0.0F, 7.8F, -6.8F),
+        });
+        return std::min(dz, dr);
+    }
+
+    // Re-labels the File Select delete confirmation's [L]/[R] button pills
+    // (DeleteCommandL/LB/R/RB.bflim) as [ZL]/[ZR] when Switch triggers act as
+    // 3DS shoulders, matching the prompt text and active delete combo.
+    // BFLIM orientation in decoded Morton RGBA8 space: +x = screen UP, +y = screen RIGHT.
+    // Scales cleanly to both native 64x64 and higher-resolution HD pack textures.
+    static void TransformDeleteButtonIcon(uint32_t width,
+                                          uint32_t height,
+                                          uint8_t* rgba8,
+                                          AlbwDeleteButtonIconKind kind) noexcept {
+        const bool isRight = (kind == AlbwDeleteButtonIconKind::RightFg ||
+                              kind == AlbwDeleteButtonIconKind::RightBg);
+        const bool isBacking = (kind == AlbwDeleteButtonIconKind::LeftBg ||
+                                kind == AlbwDeleteButtonIconKind::RightBg);
+        // Native DeleteCommandLB is LA4 with luma=255; DeleteCommandRB is A4 (luma=0).
+        const uint8_t bgRgb = (kind == AlbwDeleteButtonIconKind::LeftBg) ? 255U : 0U;
+        const float slope = isRight ? -0.125F : 0.125F;
+        const float invW = 64.0F / static_cast<float>(width);
+        const float invH = 64.0F / static_cast<float>(height);
+
+        for (uint32_t y = 0U; y < height; ++y) {
+            const float ty = (static_cast<float>(y) + 0.5F) * invH;
+            uint8_t* const rowPtr =
+                rgba8 + (static_cast<size_t>(y) * static_cast<size_t>(width) * 4U);
+            for (uint32_t x = 0U; x < width; ++x) {
+                const float tx = (static_cast<float>(x) + 0.5F) * invW;
+                const float pillCenterY = 24.5F + slope * (tx - 40.0F);
+                const float pillDx = ty - pillCenterY;
+                const float lx = ty - 24.5F;
+                const float ly = tx - 40.0F;
+                uint8_t* const px = rowPtr + (static_cast<size_t>(x) * 4U);
+
+                if (!isBacking) {
+                    if (tx >= 28.0F && tx <= 52.0F && std::fabs(pillDx) <= 11.2F) {
+                        const float d = DeleteGlyphSdf(lx, ly, isRight);
+                        const float cov = 1.0F - detail::SmoothStep(1.85F, 2.35F, d);
+                        const float fill = 1.0F - detail::SmoothStep(0.95F, 1.40F, d);
+                        const uint8_t luma = detail::FloatToU8(fill);
+                        const uint8_t alpha = detail::FloatToU8(cov);
+                        px[0] = luma;
+                        px[1] = luma;
+                        px[2] = luma;
+                        px[3] = alpha;
+                    }
+                } else {
+                    if (tx >= 28.2F && tx <= 51.8F && std::fabs(pillDx) <= 9.8F) {
+                        px[0] = bgRgb;
+                        px[1] = bgRgb;
+                        px[2] = bgRgb;
+                        px[3] = 0U;
+                    }
+                    if (tx >= 27.5F && tx <= 52.5F && std::fabs(pillDx) <= 11.5F) {
+                        const float d = DeleteGlyphSdf(lx, ly, isRight);
+                        const float glow = 1.0F - detail::SmoothStep(1.90F, 4.00F, d);
+                        const uint8_t glowAlpha = detail::FloatToU8(glow);
+                        if (glowAlpha > px[3]) {
+                            px[0] = bgRgb;
+                            px[1] = bgRgb;
+                            px[2] = bgRgb;
+                            px[3] = glowAlpha;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     std::atomic<uint64_t> mRevision{1U};
     std::atomic<uint64_t> mTunicSlot{0U};
     std::atomic<uint64_t> mCapSlot{0U};
     std::atomic<uint64_t> mRngState{0U};
+    std::atomic<bool> mTriggersAsShoulders{true};
 };
 
 [[nodiscard]] inline AlbwTextureCosmetics& GlobalAlbwTextureCosmetics() noexcept {

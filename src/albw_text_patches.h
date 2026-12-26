@@ -86,7 +86,7 @@ inline constexpr std::array<AlbwTextReplacement, 41U> kAlbwCommonTextReplacement
 
 // Trigger-shoulder replacements (default Switch layout: ZL=Boots, ZR=Shield,
 // L=Map Out, R=Map In). Every replacement matches the source length identically.
-inline constexpr std::array<AlbwTextReplacement, 66U> kAlbwTriggerShoulderReplacements{{
+inline constexpr std::array<AlbwTextReplacement, 67U> kAlbwTriggerShoulderReplacements{{
     // English: Sahasrahla's map zoom tip (3DS + / - icons -> Switch R / L).
     {u"by using\n\uE045 and \uE046.", u"by using\nR and L."},
     // English: Milk Bar customer's map zoom line.
@@ -112,6 +112,7 @@ inline constexpr std::array<AlbwTextReplacement, 66U> kAlbwTriggerShoulderReplac
     {u"Wehre mit \uE005", u"Wehr per ZR"},
     {u"Wehre mit\n\uE005 Feuer", u"Wehr per\nZR Feuer"},
     {u"mit \uE005 vor dich!", u"per ZR vor dir!"},
+    {u"Halte zum L\u00F6schen diese\nKn\u00F6pfe 3 Sekunden:", u"Halte X, ZL & ZR bitte\n3 Sek. zum L\u00F6schen!"},
     // French
     {u"avec \uE045 et d\u00E9zoomer\navec \uE046", u"avec R et d\u00E9zoomer\navec L"},
     {u"\uE045, \uE046, \uE045, \uE046...", u"R, L, R, L..."},

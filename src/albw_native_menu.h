@@ -15,6 +15,7 @@
 #include "albw_menu_catalog.h"
 #include "albw_msbt.h"
 #include "albw_text_patches.h"
+#include "albw_texture_cosmetics.h"
 #include "starboard_cutscene_skip.h"
 #include "starboard_guest_channel.h"
 #include "starboard_title_overlay.h"
@@ -879,9 +880,10 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
         menu.ShieldGlyph = input.GlyphForGuestR;
         menu.ZoomOutGlyph = input.GlyphForGuestZl;
         menu.ZoomInGlyph = input.GlyphForGuestZr;
-        AlbwTriggersAsShouldersTextFlag().store(
-            input.GlyphForGuestL == B::ZL || input.GlyphForGuestR == B::ZR,
-            std::memory_order_relaxed);
+        const bool triggersAsShoulders =
+            input.GlyphForGuestL == B::ZL || input.GlyphForGuestR == B::ZR;
+        AlbwTriggersAsShouldersTextFlag().store(triggersAsShoulders, std::memory_order_relaxed);
+        GlobalAlbwTextureCosmetics().SetTriggersAsShoulders(triggersAsShoulders);
     }
     const uint32_t zoomPressed = input.GuestPadValid ? input.GuestPressed : input.Pressed;
 

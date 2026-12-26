@@ -703,7 +703,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     return p;
 }
 
-inline constexpr std::array<StarboardCtr::BootPrewarmTextureSeed, 67> kAlbwBootPrewarmTextures{{
+inline constexpr std::array<StarboardCtr::BootPrewarmTextureSeed, 101> kAlbwBootPrewarmTextures{{
     // Blocking Title & File Select UI / logo / emblem / crest / orb seeds first
     // so Frame-0 Title and File Select render at full HD with zero native flash.
     {0xde6f4b403c865006ULL, true, 128U, 256U, 0U, true, true},
@@ -734,6 +734,46 @@ inline constexpr std::array<StarboardCtr::BootPrewarmTextureSeed, 67> kAlbwBootP
     {0x2a36c7a25b119109ULL, true, 64U, 64U, 13U, true, true},
     {0x9ae958ab1514bf12ULL, true, 64U, 64U, 13U, true, true},
     {0xf30cf89997f8c106ULL, true, 64U, 64U, 13U, true, true},
+    // Non-blocking high-priority opening scene (Link's House IndoorW2_A0) seeds
+    // placed first in the background queue so bed, rug, floor, wall, props, Link,
+    // and Gulley textures are decoded during Title/File Select before opening fade-in.
+    // Room & furniture (World/Course/idr_Common.bch & Archive/IndoorLight1.szs idr_Link):
+    {0x72eede4d06865499ULL, true, 128U, 128U, 13U, false, false},
+    {0xa3ff9d02a01b06d4ULL, true, 128U, 128U, 12U, false, false},
+    {0x9625d1d6fe4d311aULL, true, 128U, 128U, 13U, false, false},
+    {0x7d69042ffd7b478bULL, true, 32U, 64U, 13U, false, false},
+    {0xd8615a816d457ff6ULL, true, 16U, 32U, 12U, false, false},
+    {0x4b75835b4859854eULL, true, 64U, 32U, 13U, false, false},
+    {0xf26a785718db0dd3ULL, true, 64U, 32U, 12U, false, false},
+    {0xb978ded3934d7f4eULL, true, 128U, 128U, 13U, false, false},
+    {0xb05beba0f8e54c0fULL, true, 128U, 64U, 12U, false, false},
+    {0x054d95b8dfc56144ULL, true, 128U, 128U, 12U, false, false},
+    {0xc96f6b7590da026fULL, true, 128U, 128U, 13U, false, false},
+    {0xeb4aa569bc73cabaULL, true, 64U, 128U, 13U, false, false},
+    {0x4bf9bf5dff2d4d00ULL, true, 64U, 128U, 12U, false, false},
+    {0xb2115e53096f258cULL, true, 128U, 256U, 13U, false, false},
+    {0x289b18c4b2a8b47cULL, true, 32U, 64U, 13U, false, false},
+    {0x173006bf343d82d1ULL, true, 64U, 64U, 12U, false, false},
+    {0x618792ff2831305cULL, true, 32U, 64U, 12U, false, false},
+    {0xf468eb2466f18007ULL, true, 512U, 512U, 12U, false, false},
+    {0xa3491832292cbfa3ULL, true, 64U, 32U, 13U, false, false},
+    {0x43e758861d120ba9ULL, true, 64U, 32U, 13U, false, false},
+    {0x47dcd074075fadb4ULL, true, 32U, 32U, 12U, false, false},
+    {0x0692a7775aabf912ULL, true, 64U, 32U, 12U, false, false},
+    {0x7465be43c19fd340ULL, true, 32U, 32U, 12U, false, false},
+    {0x1e716c67ffc8a2eeULL, true, 16U, 128U, 12U, false, false},
+    {0x37570e0603903f3aULL, true, 16U, 16U, 12U, false, false},
+    {0x8595323e5fc2f86eULL, true, 32U, 64U, 12U, false, false},
+    // Opening Link (Archive/ActorCommon.szs Link_model):
+    {0x7fa65cc68ad0e538ULL, true, 128U, 256U, 13U, false, false},
+    {0x22b6c4a55dccfd3eULL, true, 64U, 32U, 13U, false, false},
+    {0x6a29415317ba455bULL, true, 64U, 32U, 13U, false, false},
+    {0x5b5e79ca8770c114ULL, true, 32U, 16U, 13U, false, false},
+    {0x8f9af71edb2ccac6ULL, true, 32U, 32U, 13U, false, false},
+    // Opening Gulley (Archive/IndoorLight1.szs BlacksmithBoy):
+    {0xee6cf4fd04f9f66cULL, true, 256U, 256U, 13U, false, false},
+    {0xa5a732196b181e06ULL, true, 32U, 32U, 13U, false, false},
+    {0x62a0835c6b52bf1cULL, true, 32U, 32U, 13U, false, false},
     // Non-blocking background 3D world/terrain boot prewarm seeds.
     {0xa75df851c8f9f5beULL, true, 128U, 256U, 3U, false, false},
     {0x5c8a0682e199a6baULL, true, 64U, 64U, 13U, false, false},
@@ -806,7 +846,7 @@ static_assert([]() constexpr {
         }
     }
     return blockingUiCount == 27U && blockingUiCount <= 64U;
-}(), "kAlbwBootPrewarmTextures must put 27 unique blocking UI seeds first followed by 40 non-blocking world seeds");
+}(), "kAlbwBootPrewarmTextures must put 27 unique blocking UI seeds first followed by 74 non-blocking opening-room and world seeds");
 
 inline void RegisterTitleHooks() noexcept {
     StarboardCtr::TitleHooks h{};

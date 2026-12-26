@@ -172,12 +172,19 @@ class AlbwRuntimeHooks {
     static constexpr uint32_t kGameCameraProjSinOffset = 0xB0U;
     static constexpr uint32_t kGameCameraProjCosOffset = 0xB4U;
     static constexpr uint32_t kGameCameraProjTanOffset = 0xB8U;
-    // GameCamera::update native region-transition interpolator fields
-    // (0x001219a0..0x00121aa0): linear lerp from mStartAt to mTargetAt over
-    // mInterpTotalFrames using s0 = 1.0f - remBefore / total.
+    // GameCamera::update native transition interpolator fields (verified
+    // identical across EU/NA/JP at 0x00121740..0x00121aa0):
+    //   - mode 0 (Hermite smoothstep): blends Pos/At/Fovy toward mTarget* using
+    //     h(t) = 3t^2 - 2t^3 with t = (total - remAfter) / (total + 1).
+    //   - mode 1 (Linear): lerps mStart* -> mTarget* with 1 - remBefore / total.
+    static constexpr uint32_t kGameCameraTargetPosOffset = 0xC8U;
     static constexpr uint32_t kGameCameraTargetAtOffset = 0xD4U;
+    static constexpr uint32_t kGameCameraTargetFovyDegOffset = 0xE0U;
     static constexpr uint32_t kGameCameraFovyDegOffset = 0xE8U;
+    static constexpr uint32_t kGameCameraStartPosOffset = 0xECU;
     static constexpr uint32_t kGameCameraStartAtOffset = 0xF8U;
+    static constexpr uint32_t kGameCameraStartFovyDegOffset = 0x104U;
+    static constexpr uint32_t kGameCameraInterpModeOffset = 0x108U;
     static constexpr uint32_t kGameCameraInterpRemainingOffset = 0x10CU;
     static constexpr uint32_t kGameCameraInterpTotalOffset = 0x110U;
     static constexpr uint32_t kGameCameraStateMgrOffset = 0x1C8U;
@@ -3618,6 +3625,7 @@ class AlbwRuntimeHooks {
         bool nonStandardOverworldCam = wallMergeActive;
         bool allowRigidShift = !autoResetToNormal && isOverworldStage && !nonStandardOverworldCam;
         bool elevatedZoneActive = false;
+        bool a17GentleZoomIn = false;
         bool regionGlideActive = false;
         bool titleRegionCutSnap = false;
         float targetShiftX = 0.0F;
@@ -3764,10 +3772,14 @@ class AlbwRuntimeHooks {
                         // of an already-running native timer.
                         int32_t nativePanRemAfter = -1;
                         int32_t nativePanTotal = 0;
+                        int32_t nativePanMode = 0;
                         bool nativePanTimerRunning = false;
                         bool nativePanTimerFinishing = false;
                         float nativeTargetAt[3]{};
                         bool nativeTargetAtOk = false;
+                        float nativeTargetPos[3]{};
+                        float nativeTargetFovyDeg = 0.0F;
+                        bool nativeTargetGeomOk = false;
                         {
                             uint32_t remRaw = 0U;
                             uint32_t totRaw = 0U;
@@ -3781,6 +3793,10 @@ class AlbwRuntimeHooks {
                                 nativePanTimerFinishing =
                                     (nativePanTotal > 0 && nativePanTotal <= 180 &&
                                      nativePanRemAfter == -1);
+                            }
+                            uint32_t modeRaw = 0U;
+                            if (ReadU32(memory, camera + kGameCameraInterpModeOffset, modeRaw)) {
+                                nativePanMode = static_cast<int32_t>(modeRaw);
                             }
                             uint32_t tx = 0U;
                             uint32_t ty = 0U;
@@ -3797,6 +3813,40 @@ class AlbwRuntimeHooks {
                                     std::isfinite(nativeTargetAt[2]) &&
                                     std::fabs(nativeTargetAt[0]) <= kMaxOverworldSolveCoord &&
                                     std::fabs(nativeTargetAt[2]) <= kMaxOverworldSolveCoord;
+                            }
+                            uint32_t px = 0U;
+                            uint32_t py = 0U;
+                            uint32_t pz = 0U;
+                            uint32_t tfovRaw = 0U;
+                            if (nativeTargetAtOk &&
+                                ReadU32(memory, camera + kGameCameraTargetPosOffset + 0U, px) &&
+                                ReadU32(memory, camera + kGameCameraTargetPosOffset + 4U, py) &&
+                                ReadU32(memory, camera + kGameCameraTargetPosOffset + 8U, pz) &&
+                                ReadU32(memory, camera + kGameCameraTargetFovyDegOffset, tfovRaw)) {
+                                nativeTargetPos[0] = std::bit_cast<float>(px);
+                                nativeTargetPos[1] = std::bit_cast<float>(py);
+                                nativeTargetPos[2] = std::bit_cast<float>(pz);
+                                nativeTargetFovyDeg = std::bit_cast<float>(tfovRaw);
+                                if (std::isfinite(nativeTargetPos[0]) &&
+                                    std::isfinite(nativeTargetPos[1]) &&
+                                    std::isfinite(nativeTargetPos[2]) &&
+                                    std::fabs(nativeTargetPos[0]) <= kMaxOverworldSolveCoord &&
+                                    std::fabs(nativeTargetPos[2]) <= kMaxOverworldSolveCoord &&
+                                    std::isfinite(nativeTargetFovyDeg) &&
+                                    nativeTargetFovyDeg >= 5.0F && nativeTargetFovyDeg <= 120.0F) {
+                                    const float tvx = nativeTargetAt[0] - nativeTargetPos[0];
+                                    const float tvy = nativeTargetAt[1] - nativeTargetPos[1];
+                                    const float tvz = nativeTargetAt[2] - nativeTargetPos[2];
+                                    const float tDist = std::sqrt(tvx * tvx + tvy * tvy + tvz * tvz);
+                                    if (tDist > 1.0F && tvy < -0.5F) {
+                                        const float tfx = tvx / tDist;
+                                        const float tfy = tvy / tDist;
+                                        const float tfz = tvz / tDist;
+                                        nativeTargetGeomOk =
+                                            (tfy <= -0.35F) && (tfz < -0.05F) &&
+                                            (std::fabs(tfx) <= 0.35F * (-tfz));
+                                    }
+                                }
                             }
                         }
 
@@ -4224,6 +4274,27 @@ class AlbwRuntimeHooks {
                             return false;
                         };
 
+                        // During scripted cutscene events on FieldLight_A17 (64x64 Hyrule
+                        // Castle courtyard, e.g. Gulley's "Not that way, silly!" warning),
+                        // gently frame at least at native 1.00x (16:9) so scripted actors
+                        // that halt and despawn just past the native 3DS 5:3 left/right
+                        // edge exit cleanly off-screen during the camera pan instead of
+                        // standing motionless at the edge and popping out in 1 frame.
+                        // Normal gameplay and Close/Very Close stay completely untouched.
+                        constexpr float kFieldLightA17CutsceneMinZoom = 1.00F;
+                        const bool a17CutsceneZoomFloor =
+                            allowRigidShift && (overworldWorld == 0) &&
+                            (resolvedArea == 17) && cutsceneEventActive;
+                        const float baseRequestedZoom =
+                            (a17CutsceneZoomFloor && safeZoom < kFieldLightA17CutsceneMinZoom)
+                                ? kFieldLightA17CutsceneMinZoom
+                                : safeZoom;
+                        safeZoom = baseRequestedZoom;
+                        a17GentleZoomIn =
+                            a17CutsceneZoomFloor &&
+                            (mSmoothDistScale > 0.1F) &&
+                            !exceedsAtClamped(1.0F / mSmoothDistScale);
+
                         // Only solve zoom when rigid clamping physically cannot
                         // contain the frustum inside solid geometry. During
                         // wall-merge or sideways cameras, rigid shift stays 0
@@ -4247,6 +4318,182 @@ class AlbwRuntimeHooks {
                             }
                             safeZoom = hi;
                         }
+
+                        // Exact endpoint solver for any top-down camera pose (used by
+                        // mNativePan when GameCamera's mTargetPos/mTargetAt/mTargetFovyDeg
+                        // are populated so timed zoom-in, zoom-out, and cutscene pans know
+                        // their exact final safeZoom and clamped endpoint from frame 0).
+                        const auto solveTargetCameraPose =
+                            [&](const float pos[3], const float at[3], float fovDeg,
+                                float& outSafeZoom, float& outClampedX, float& outClampedZ,
+                                float& outNativeSpan) noexcept -> bool {
+                            const float pvx = at[0] - pos[0];
+                            const float pvy = at[1] - pos[1];
+                            const float pvz = at[2] - pos[2];
+                            const float pDist = std::sqrt(pvx * pvx + pvy * pvy + pvz * pvz);
+                            if (pDist <= 1.0F || pvy >= -0.5F) {
+                                return false;
+                            }
+                            const float pfx = pvx / pDist;
+                            const float pfy = pvy / pDist;
+                            const float pfz = pvz / pDist;
+                            const float prxRaw = -pfz;
+                            const float przRaw = pfx;
+                            const float prLen = std::hypot(prxRaw, przRaw);
+                            if (prLen <= 1.0e-4F) {
+                                return false;
+                            }
+                            const float prx = prxRaw / prLen;
+                            const float prz = przRaw / prLen;
+                            const float pux = -prz * pfy;
+                            const float puy = prz * pfx - prx * pfz;
+                            const float puz = prx * pfy;
+                            const float pTanY0 = std::tan(fovDeg * 0.5F * kDegToRad);
+                            const auto poseExtents = [&](float z, float aspect, float planeY,
+                                                         float& minX, float& maxX,
+                                                         float& minZ, float& maxZ) noexcept {
+                                minX = at[0];
+                                maxX = at[0];
+                                minZ = at[2];
+                                maxZ = at[2];
+                                const float planeDy = planeY - pos[1];
+                                if (planeDy >= -0.25F) {
+                                    minX = -1000.0F;
+                                    maxX = 1000.0F;
+                                    minZ = -1000.0F;
+                                    maxZ = 1000.0F;
+                                    return;
+                                }
+                                const float ty = pTanY0 / z;
+                                const float tx = ty * aspect;
+                                constexpr float kSigns[2] = {-1.0F, 1.0F};
+                                for (const float sx : kSigns) {
+                                    for (const float sy : kSigns) {
+                                        const float dx = pfx + sx * tx * prx + sy * ty * pux;
+                                        const float dy = pfy + sy * ty * puy;
+                                        const float dz = pfz + sx * tx * prz + sy * ty * puz;
+                                        if (dy >= -0.05F) {
+                                            minX = -1000.0F;
+                                            maxX = 1000.0F;
+                                            minZ = -1000.0F;
+                                            maxZ = 1000.0F;
+                                            return;
+                                        }
+                                        const float t = planeDy / dy;
+                                        const float hx = pos[0] + t * dx;
+                                        const float hz = pos[2] + t * dz;
+                                        minX = std::min(minX, hx);
+                                        maxX = std::max(maxX, hx);
+                                        minZ = std::min(minZ, hz);
+                                        maxZ = std::max(maxZ, hz);
+                                    }
+                                }
+                            };
+                            float pMinX = 0.0F, pMaxX = 0.0F, pMinZ = 0.0F, pMaxZ = 0.0F;
+                            poseExtents(1.0F, curAspect, at[1], pMinX, pMaxX, pMinZ, pMaxZ);
+                            outNativeSpan = 0.5F * (std::max(0.0F, pMaxX - pMinX) +
+                                                    std::max(0.0F, pMaxZ - pMinZ));
+
+                            float endRawGroundY = at[1] - 1.0F;
+                            if (havePlayerY) {
+                                if (playerY <= at[1]) {
+                                    endRawGroundY = playerY;
+                                } else {
+                                    const float aboveFrac =
+                                        std::clamp((playerY - at[1]) / 0.65F, 0.0F, 1.0F);
+                                    endRawGroundY = at[1] - 0.65F * aboveFrac;
+                                }
+                            }
+                            const float endGroundY = std::clamp(endRawGroundY, at[1] - 1.8F, at[1]);
+                            const float endYLow = endGroundY - 0.18F;
+                            const float endYHigh = at[1] + 0.15F;
+
+                            const auto poseOffsets = [&](float z, float& offL, float& offR,
+                                                         float& offN, float& offS) noexcept {
+                                float lx0 = 0.0F, hx0 = 0.0F, lz0 = 0.0F, hz0 = 0.0F;
+                                float lxL = 0.0F, hxL = 0.0F, lzL = 0.0F, hzL = 0.0F;
+                                float lxH = 0.0F, hxH = 0.0F, lzH = 0.0F, hzH = 0.0F;
+                                poseExtents(z, curAspect, at[1], lx0, hx0, lz0, hz0);
+                                poseExtents(z, curAspect, endYLow, lxL, hxL, lzL, hzL);
+                                poseExtents(z, curAspect, endYHigh, lxH, hxH, lzH, hzH);
+                                float minX = std::min({lx0, lxL, lxH});
+                                float maxX = std::max({hx0, hxL, hxH});
+                                float minZ = std::min({lz0, lzL, lzH});
+                                float maxZ = std::max({hz0, hzL, hzH});
+                                if (hardOuterDropoff) {
+                                    float lxO = 0.0F, hxO = 0.0F, lzO = 0.0F, hzO = 0.0F;
+                                    poseExtents(z, curAspect, at[1] - kLowerGroundDepth,
+                                                lxO, hxO, lzO, hzO);
+                                    minX = std::min(minX, lxO);
+                                    maxX = std::max(maxX, hxO);
+                                    minZ = std::min(minZ, lzO);
+                                    maxZ = std::max(maxZ, hzO);
+                                }
+                                offL = at[0] - minX;
+                                offR = maxX - at[0];
+                                offN = at[2] - minZ;
+                                offS = maxZ - at[2];
+                            };
+                            const auto poseExceeds = [&](float z) noexcept -> bool {
+                                float offL = 0.0F, offR = 0.0F, offN = 0.0F, offS = 0.0F;
+                                poseOffsets(z, offL, offR, offN, offS);
+                                float cx = at[0];
+                                float cz = at[2];
+                                if (allowRigidShift) {
+                                    clampPointWithOffsets(at[0], at[2], offL, offR, offN, offS, cx, cz);
+                                }
+                                const float lx = cx - offL;
+                                const float hx = cx + offR;
+                                const float lz = cz - offN;
+                                const float hz = cz + offS;
+                                constexpr float kFitTol = 0.02F;
+                                if (lx < effMinX - kFitTol || hx > effMaxX + kFitTol ||
+                                    lz < effMinZ - kFitTol || hz > effMaxZ + kFitTol) {
+                                    return true;
+                                }
+                                if (zone.HasExcludeRect &&
+                                    hx > zone.ExclMinX && lx < zone.ExclMaxX &&
+                                    hz > zone.ExclMinZ && lz < zone.ExclMaxZ) {
+                                    return true;
+                                }
+                                if (zone.HasSecondaryPlane && at[1] > (zone.SecondaryY + 1.0F)) {
+                                    float slx = 0.0F, shx = 0.0F, slz = 0.0F, shz = 0.0F;
+                                    poseExtents(z, curAspect, zone.SecondaryY, slx, shx, slz, shz);
+                                    const float sx = cx - at[0];
+                                    const float sz = cz - at[2];
+                                    if ((slx + sx) < zone.SecMinX || (shx + sx) > zone.SecMaxX ||
+                                        (slz + sz) < zone.SecMinZ || (shz + sz) > zone.SecMaxZ) {
+                                        return true;
+                                    }
+                                }
+                                return false;
+                            };
+
+                            float poseZoom = baseRequestedZoom;
+                            if (poseZoom < edgeMaxZoom && poseExceeds(poseZoom)) {
+                                float lo = poseZoom;
+                                float hi = edgeMaxZoom;
+                                for (int iter = 0; iter < 12; ++iter) {
+                                    const float mid = 0.5F * (lo + hi);
+                                    if (poseExceeds(mid)) {
+                                        lo = mid;
+                                    } else {
+                                        hi = mid;
+                                    }
+                                }
+                                poseZoom = hi;
+                            }
+                            float fOffL = 0.0F, fOffR = 0.0F, fOffN = 0.0F, fOffS = 0.0F;
+                            poseOffsets(poseZoom, fOffL, fOffR, fOffN, fOffS);
+                            outSafeZoom = poseZoom;
+                            outClampedX = at[0];
+                            outClampedZ = at[2];
+                            if (allowRigidShift) {
+                                clampPointWithOffsets(at[0], at[2], fOffL, fOffR, fOffN, fOffS,
+                                                      outClampedX, outClampedZ);
+                            }
+                            return true;
+                        };
 
                         if (nonStandardOverworldCam) {
                             mWasWallMergeActive = true;
@@ -4292,10 +4539,14 @@ class AlbwRuntimeHooks {
                             float nextScale = mSmoothDistScale;
                             bool zoomClampedForNative = false;
                             if (!(elevatedZoneActive && std::fabs(diff) < 0.012F)) {
+                                constexpr float kA17CutsceneZoomInAlpha = 0.10F;
                                 const float alpha =
                                     elevatedZoneActive
                                         ? ((diff < 0.0F) ? 0.24F : kCameraZoomSmoothOutAlpha)
-                                        : ((diff < 0.0F) ? kCameraZoomSmoothInAlpha : kCameraZoomSmoothOutAlpha);
+                                        : ((diff < 0.0F)
+                                               ? (a17GentleZoomIn ? kA17CutsceneZoomInAlpha
+                                                                  : kCameraZoomSmoothInAlpha)
+                                               : kCameraZoomSmoothOutAlpha);
                                 nextScale += diff * alpha;
                                 if (std::fabs(targetDistScalePreview - nextScale) < kCameraZoomSnapEpsilon) {
                                     nextScale = targetDistScalePreview;
@@ -4571,6 +4822,7 @@ class AlbwRuntimeHooks {
                             //     native frustum zoom progress smoothly across zone-border
                             //     clamp entry/exit with zero reversal, stall, or snap.
                             bool remappedNativePan = false;
+                            bool exactTargetNativePan = false;
                             if (allowRigidShift && !hardCamCut && !zone.HasExcludeRect &&
                                 !elevatedZoneActive && !mCameraZoomSnapNextGameplay) {
                                 if (mNativePan.Active) {
@@ -4604,7 +4856,8 @@ class AlbwRuntimeHooks {
                                 }
                                 if (!mNativePan.Active && nativePanTimerRunning &&
                                     ((nativePanTotal >= 12) ||
-                                     (nativePanTotal >= 8 && std::fabs(nativeSpanDelta) > 0.03F)) &&
+                                     (nativePanTotal >= 8 &&
+                                      (std::fabs(nativeSpanDelta) > 0.02F || nativeTargetGeomOk))) &&
                                     nativePanRemAfter >= (nativePanTotal - 3) &&
                                     nativeTargetAtOk) {
                                     mNativePan = {};
@@ -4613,6 +4866,7 @@ class AlbwRuntimeHooks {
                                     mNativePan.Area = resolvedArea;
                                     mNativePan.NativeTotal = nativePanTotal;
                                     mNativePan.LastRemAfter = nativePanRemAfter;
+                                    mNativePan.InterpMode = (nativePanMode == 1) ? 1 : 0;
                                     mNativePan.StartRawX = camAt[0];
                                     mNativePan.StartRawZ = camAt[2];
                                     mNativePan.StartFinalX =
@@ -4631,7 +4885,24 @@ class AlbwRuntimeHooks {
                                         mNativePan.StartFinalX - safeStartX;
                                     mNativePan.InitialSeamSlackZ =
                                         mNativePan.StartFinalZ - safeStartZ;
-                                    mNativePan.IsZoomPan = (std::fabs(nativeSpanDelta) > 0.025F);
+                                    mNativePan.IsZoomPan = (std::fabs(nativeSpanDelta) > 0.015F);
+                                    if (nativeTargetGeomOk) {
+                                        float endSafeZoom = safeZoom;
+                                        float endCx = nativeTargetAt[0];
+                                        float endCz = nativeTargetAt[2];
+                                        float endSpan = nativeSpan;
+                                        if (solveTargetCameraPose(nativeTargetPos, nativeTargetAt,
+                                                                  nativeTargetFovyDeg, endSafeZoom,
+                                                                  endCx, endCz, endSpan)) {
+                                            mNativePan.HasExactTarget = true;
+                                            const float endScale = 1.0F / endSafeZoom;
+                                            if (std::fabs(endSpan - mNativePan.StartNativeSpan) > 0.05F ||
+                                                std::fabs(nativeTargetFovyDeg - mNativePan.StartFovyDeg) > 0.05F ||
+                                                std::fabs(endScale - mNativePan.StartDistScale) > 0.005F) {
+                                                mNativePan.IsZoomPan = true;
+                                            }
+                                        }
+                                    }
                                     mNativePan.ZoomAnchorX = mNativePan.StartFinalX;
                                     mNativePan.ZoomAnchorZ = mNativePan.StartFinalZ;
                                     mNativePan.ZoomAnchorDistScale = mSmoothDistScale;
@@ -4652,59 +4923,297 @@ class AlbwRuntimeHooks {
                                         settleFinish ||
                                         (sameNativeTotal &&
                                          (nativePanTimerFinishing || nativePanRemAfter < 0));
-                                    const OverworldSteadyCamState* const panReturnCam =
-                                        mNativePan.SteadyDestRejected
-                                            ? nullptr
-                                            : resolveZoomReturnCam(mNativePan.StartNativeSpan);
-                                    const bool expectZoomOut = (panReturnCam != nullptr);
-                                    const float spanZoomThresh = expectZoomOut ? 0.004F : 0.08F;
-                                    const float fovyZoomThresh = expectZoomOut ? 0.005F : 0.08F;
-                                    if (!mNativePan.IsZoomPan &&
-                                        (std::fabs(nativeSpan - mNativePan.StartNativeSpan) > spanZoomThresh ||
-                                         std::fabs(fovyDeg - mNativePan.StartFovyDeg) > fovyZoomThresh ||
-                                         std::fabs(nativeSpanDelta) > 0.025F)) {
-                                        mNativePan.IsZoomPan = true;
+                                    const float prevP = mNativePan.MaxP;
+                                    const auto computeLinearEffSpanScale =
+                                        [&](float startSpan, float startScale,
+                                            float endSpan, float endScale,
+                                            float prog) noexcept -> float {
+                                        float scale = startScale + (endScale - startScale) * prog;
+                                        if (startSpan > 1.0e-3F && endSpan > 1.0e-3F &&
+                                            nativeSpan > 1.0e-3F) {
+                                            const float startEff = startSpan * startScale;
+                                            const float endEff = endSpan * endScale;
+                                            const float desiredEff =
+                                                startEff + (endEff - startEff) * prog;
+                                            const float loScale = std::min(startScale, endScale);
+                                            const float hiScale = std::max(startScale, endScale);
+                                            scale = std::clamp(desiredEff / nativeSpan, loScale, hiScale);
+                                        }
+                                        return std::min(scale, targetDistScalePreview);
+                                    };
+
+                                    bool handledExactTarget = false;
+                                    if (mNativePan.HasExactTarget && nativeTargetGeomOk) {
+                                        float endSafeZoom = safeZoom;
+                                        float endClampedX = nativeTargetAt[0];
+                                        float endClampedZ = nativeTargetAt[2];
+                                        float endNativeSpan = nativeSpan;
+                                        if (solveTargetCameraPose(nativeTargetPos, nativeTargetAt,
+                                                                  nativeTargetFovyDeg, endSafeZoom,
+                                                                  endClampedX, endClampedZ,
+                                                                  endNativeSpan)) {
+                                            handledExactTarget = true;
+                                            exactTargetNativePan = true;
+                                            mZoomTransition = {};
+                                            float pExact = 1.0F;
+                                            if (panCompleting) {
+                                                pExact = 1.0F;
+                                            } else if (settleHalfStep) {
+                                                mNativePan.SawSettleHalfStep = true;
+                                                pExact = 0.5F * (prevP + 1.0F);
+                                            } else if (mNativePan.InterpMode == 1) {
+                                                const int32_t remBefore = nativePanRemAfter + 1;
+                                                pExact = std::clamp(
+                                                    1.0F - static_cast<float>(remBefore) /
+                                                               static_cast<float>(mNativePan.NativeTotal),
+                                                    0.0F, 1.0F);
+                                            } else {
+                                                // Matches ALBW GameCamera::update Hermite curve
+                                                // (0x001217b0): h(t) = 3t^2 - 2t^3 with
+                                                // t = (total - remAfter) / (total + 1).
+                                                const float t = std::clamp(
+                                                    static_cast<float>(mNativePan.NativeTotal -
+                                                                       nativePanRemAfter) /
+                                                        static_cast<float>(mNativePan.NativeTotal + 1),
+                                                    0.0F, 1.0F);
+                                                pExact = t * t * (3.0F - 2.0F * t);
+                                            }
+                                            mNativePan.PrevP = prevP;
+                                            pExact = std::max(pExact, prevP);
+                                            mNativePan.MaxP = pExact;
+
+                                            const float endScale = 1.0F / endSafeZoom;
+                                            const bool startClamped =
+                                                std::hypot(mNativePan.StartFinalX - mNativePan.StartRawX,
+                                                           mNativePan.StartFinalZ - mNativePan.StartRawZ) >
+                                                0.05F;
+                                            const bool endClamped =
+                                                std::hypot(endClampedX - nativeTargetAt[0],
+                                                           endClampedZ - nativeTargetAt[2]) > 0.05F;
+                                            const bool scaleChanges =
+                                                std::fabs(endScale - mNativePan.StartDistScale) > 0.005F;
+                                            const float vx = nativeTargetAt[0] - mNativePan.StartRawX;
+                                            const float vz = nativeTargetAt[2] - mNativePan.StartRawZ;
+                                            const float lenSq = vx * vx + vz * vz;
+                                            const bool needRemap =
+                                                mNativePan.IsZoomPan
+                                                    ? (startClamped || endClamped || scaleChanges ||
+                                                       mNativePan.ZoomRemapArmed)
+                                                    : ((startClamped || endClamped || scaleChanges) &&
+                                                       ((lenSq >= 4.0F && lenSq <= 45.0F * 45.0F) ||
+                                                        scaleChanges));
+                                            if (needRemap) {
+                                                mNativePan.ZoomRemapArmed = true;
+                                                const float panScale = computeLinearEffSpanScale(
+                                                    mNativePan.StartNativeSpan,
+                                                    mNativePan.StartDistScale,
+                                                    endNativeSpan, endScale, pExact);
+                                                directDistScaleApply = true;
+                                                appliedDistScale = panScale;
+                                                frameZoom = 1.0F / panScale;
+                                                computeClampedShift(frameZoom, clampedSx, clampedSz);
+                                                curClampedX = camAt[0] + clampedSx;
+                                                curClampedZ = camAt[2] + clampedSz;
+
+                                                float rx = mNativePan.StartFinalX +
+                                                           (endClampedX - mNativePan.StartFinalX) * pExact;
+                                                float rz = mNativePan.StartFinalZ +
+                                                           (endClampedZ - mNativePan.StartFinalZ) * pExact;
+                                                float safeRx = rx;
+                                                float safeRz = rz;
+                                                clampPointToZone(rx, rz, frameZoom, safeRx, safeRz);
+                                                const float seamSlackX =
+                                                    (1.0F - pExact) * mNativePan.InitialSeamSlackX;
+                                                const float seamSlackZ =
+                                                    (1.0F - pExact) * mNativePan.InitialSeamSlackZ;
+                                                if (seamSlackX > 1e-4F && rx > safeRx) {
+                                                    rx = std::min(rx, safeRx + seamSlackX);
+                                                } else if (seamSlackX < -1e-4F && rx < safeRx) {
+                                                    rx = std::max(rx, safeRx + seamSlackX);
+                                                } else {
+                                                    rx = safeRx;
+                                                }
+                                                if (seamSlackZ > 1e-4F && rz > safeRz) {
+                                                    rz = std::min(rz, safeRz + seamSlackZ);
+                                                } else if (seamSlackZ < -1e-4F && rz < safeRz) {
+                                                    rz = std::max(rz, safeRz + seamSlackZ);
+                                                } else {
+                                                    rz = safeRz;
+                                                }
+                                                appliedFinalAtX = rx;
+                                                appliedFinalAtZ = rz;
+                                                targetShiftX = rx - camAt[0];
+                                                targetShiftZ = rz - camAt[2];
+                                                haveAppliedFinalAt = true;
+                                                directShiftApply = true;
+                                                mEdgeShiftBlending = false;
+                                                remappedNativePan = true;
+                                            }
+                                        }
                                     }
 
-                                    if (mNativePan.IsZoomPan) {
-                                        const bool zoomingOut =
-                                            (nativeSpan > mNativePan.StartNativeSpan + 0.004F) ||
-                                            (expectZoomOut && fovyDeg > mNativePan.StartFovyDeg + 0.005F);
-                                        const bool zoomingIn =
-                                            !zoomingOut &&
-                                            ((nativeSpan < mNativePan.StartNativeSpan - 0.004F) ||
-                                             (fovyDeg < mNativePan.StartFovyDeg - 0.005F));
-                                        float pTimer = 1.0F;
-                                        if (panCompleting) {
-                                            pTimer = 1.0F;
-                                        } else if (settleHalfStep) {
-                                            mNativePan.SawSettleHalfStep = true;
-                                            pTimer = 0.5F * (mNativePan.MaxP + 1.0F);
-                                        } else {
-                                            const int32_t remBefore = nativePanRemAfter + 1;
-                                            const float uLin = std::clamp(
-                                                1.0F - static_cast<float>(remBefore) /
-                                                           static_cast<float>(mNativePan.NativeTotal),
-                                                0.0F, 1.0F);
-                                            pTimer = uLin * uLin * (3.0F - 2.0F * uLin);
+                                    if (!handledExactTarget) {
+                                        const OverworldSteadyCamState* const panReturnCam =
+                                            mNativePan.SteadyDestRejected
+                                                ? nullptr
+                                                : resolveZoomReturnCam(mNativePan.StartNativeSpan);
+                                        const bool expectZoomOut = (panReturnCam != nullptr);
+                                        const float spanZoomThresh = expectZoomOut ? 0.004F : 0.02F;
+                                        const float fovyZoomThresh = expectZoomOut ? 0.005F : 0.02F;
+                                        if (!mNativePan.IsZoomPan &&
+                                            (std::fabs(nativeSpan - mNativePan.StartNativeSpan) > spanZoomThresh ||
+                                             std::fabs(fovyDeg - mNativePan.StartFovyDeg) > fovyZoomThresh ||
+                                             std::fabs(nativeSpanDelta) > 0.015F)) {
+                                            mNativePan.IsZoomPan = true;
                                         }
-                                        bool hasSteadyDest = zoomingOut && (panReturnCam != nullptr);
-                                        float p = pTimer;
-                                        if (hasSteadyDest && !panCompleting && !settleHalfStep) {
-                                            const float pZoom = std::clamp(
-                                                (nativeSpan - mNativePan.StartNativeSpan) /
-                                                    (panReturnCam->NativeSpan - mNativePan.StartNativeSpan),
-                                                0.0F, 1.0F);
-                                            // Track actual frustum expansion (never let pTimer^2
-                                            // overtake pZoom and whip toward an outer framing). If
-                                            // nativeSpan expansion lags far below pTimer, ALBW is
-                                            // zooming out to an intermediate cutscene framing rather
-                                            // than panReturnCam: disarm hasSteadyDest cleanly.
-                                            if (pTimer >= 0.30F && pZoom < 0.60F * pTimer) {
-                                                mNativePan.SteadyDestRejected = true;
-                                                hasSteadyDest = false;
-                                                if (mNativePan.ZoomRemapArmed) {
-                                                    mNativePan.ZoomAnchorP = (pTimer < 0.95F) ? pTimer : 0.0F;
+
+                                        if (mNativePan.IsZoomPan) {
+                                            const bool zoomingOut =
+                                                (nativeSpan > mNativePan.StartNativeSpan + 0.004F) ||
+                                                (expectZoomOut && fovyDeg > mNativePan.StartFovyDeg + 0.005F);
+                                            const bool zoomingIn =
+                                                !zoomingOut &&
+                                                ((nativeSpan < mNativePan.StartNativeSpan - 0.004F) ||
+                                                 (fovyDeg < mNativePan.StartFovyDeg - 0.005F));
+                                            float pTimer = 1.0F;
+                                            if (panCompleting) {
+                                                pTimer = 1.0F;
+                                            } else if (settleHalfStep) {
+                                                mNativePan.SawSettleHalfStep = true;
+                                                pTimer = 0.5F * (prevP + 1.0F);
+                                            } else if (mNativePan.InterpMode == 1) {
+                                                const int32_t remBefore = nativePanRemAfter + 1;
+                                                pTimer = std::clamp(
+                                                    1.0F - static_cast<float>(remBefore) /
+                                                               static_cast<float>(mNativePan.NativeTotal),
+                                                    0.0F, 1.0F);
+                                            } else {
+                                                const int32_t remBefore = nativePanRemAfter + 1;
+                                                const float uLin = std::clamp(
+                                                    1.0F - static_cast<float>(remBefore) /
+                                                               static_cast<float>(mNativePan.NativeTotal),
+                                                    0.0F, 1.0F);
+                                                pTimer = uLin * uLin * (3.0F - 2.0F * uLin);
+                                            }
+                                            bool hasSteadyDest = zoomingOut && (panReturnCam != nullptr);
+                                            float p = pTimer;
+                                            if (hasSteadyDest && !panCompleting && !settleHalfStep) {
+                                                const float pZoom = std::clamp(
+                                                    (nativeSpan - mNativePan.StartNativeSpan) /
+                                                        (panReturnCam->NativeSpan - mNativePan.StartNativeSpan),
+                                                    0.0F, 1.0F);
+                                                // Track actual frustum expansion. If nativeSpan
+                                                // expansion lags far below pTimer, ALBW is zooming
+                                                // out to an intermediate cutscene framing rather
+                                                // than panReturnCam: smoothly transition away from
+                                                // panReturnCam without freezing a frame or snapping
+                                                // progress/destination mid-flight.
+                                                if (pTimer >= 0.30F && pZoom < 0.60F * pTimer) {
+                                                    mNativePan.SteadyDestRejected = true;
+                                                    mNativePan.SteadyRejectActive = true;
+                                                    mNativePan.SteadyRejectPStart = prevP;
+                                                    mNativePan.SteadyRejectTimerStart =
+                                                        std::min(mNativePan.PrevPTimer, pTimer - 1.0e-3F);
+                                                    hasSteadyDest = false;
+                                                    if (mNativePan.ZoomRemapArmed) {
+                                                        mNativePan.ZoomAnchorP =
+                                                            (prevP < 0.95F) ? prevP : 0.0F;
+                                                        mNativePan.ZoomAnchorX =
+                                                            mHasLastFinalCamAt ? mLastFinalCamAtX
+                                                                               : mNativePan.StartFinalX;
+                                                        mNativePan.ZoomAnchorZ =
+                                                            mHasLastFinalCamAt ? mLastFinalCamAtZ
+                                                                               : mNativePan.StartFinalZ;
+                                                        mNativePan.ZoomAnchorDistScale = mSmoothDistScale;
+                                                    }
+                                                } else {
+                                                    p = pZoom;
+                                                }
+                                            } else if (hasSteadyDest && panCompleting) {
+                                                const float finalPZoom = std::clamp(
+                                                    (nativeSpan - mNativePan.StartNativeSpan) /
+                                                        (panReturnCam->NativeSpan - mNativePan.StartNativeSpan),
+                                                    0.0F, 1.0F);
+                                                if (finalPZoom < 0.82F) {
+                                                    mNativePan.SteadyDestRejected = true;
+                                                    hasSteadyDest = false;
+                                                }
+                                            }
+                                            if (mNativePan.SteadyRejectActive) {
+                                                if (panCompleting) {
+                                                    p = 1.0F;
+                                                } else {
+                                                    const float tRem = std::clamp(
+                                                        (pTimer - mNativePan.SteadyRejectTimerStart) /
+                                                            std::max(1.0e-4F,
+                                                                     1.0F - mNativePan.SteadyRejectTimerStart),
+                                                        0.0F, 1.0F);
+                                                    p = mNativePan.SteadyRejectPStart +
+                                                        (1.0F - mNativePan.SteadyRejectPStart) * tRem;
+                                                }
+                                            }
+                                            mNativePan.PrevP = prevP;
+                                            mNativePan.PrevPTimer = pTimer;
+                                            p = std::max(p, prevP);
+                                            mNativePan.MaxP = p;
+
+                                            const bool startClamped =
+                                                std::hypot(mNativePan.StartFinalX - mNativePan.StartRawX,
+                                                           mNativePan.StartFinalZ - mNativePan.StartRawZ) >
+                                                0.05F;
+                                            float destX = nativeTargetAt[0];
+                                            float destZ = nativeTargetAt[2];
+                                            if (zoomingIn) {
+                                                if (startClamped) {
+                                                    destX = nativeTargetAt[0];
+                                                    destZ = nativeTargetAt[2];
+                                                } else {
+                                                    clampPointToZone(nativeTargetAt[0], nativeTargetAt[2],
+                                                                     frameZoom, destX, destZ);
+                                                }
+                                            } else if (hasSteadyDest) {
+                                                const float effReturnZoom =
+                                                    a17CutsceneZoomFloor
+                                                        ? std::max(panReturnCam->SafeZoom,
+                                                                   kFieldLightA17CutsceneMinZoom)
+                                                        : panReturnCam->SafeZoom;
+                                                const float endScale = 1.0F / effReturnZoom;
+                                                const float panScale = computeLinearEffSpanScale(
+                                                    mNativePan.StartNativeSpan,
+                                                    mNativePan.StartDistScale,
+                                                    panReturnCam->NativeSpan, endScale, p);
+                                                directDistScaleApply = true;
+                                                appliedDistScale = panScale;
+                                                frameZoom = 1.0F / panScale;
+                                                computeClampedShift(frameZoom, clampedSx, clampedSz);
+                                                curClampedX = camAt[0] + clampedSx;
+                                                curClampedZ = camAt[2] + clampedSz;
+
+                                                // Use panReturnCam's symmetric steady offsets
+                                                // directly (live clampPointToZone below already
+                                                // protects every frame from void) so angled
+                                                // talk-cam yaw never biases dest past curClamped.
+                                                clampPointWithOffsets(
+                                                    nativeTargetAt[0], nativeTargetAt[2],
+                                                    panReturnCam->OffL, panReturnCam->OffR,
+                                                    panReturnCam->OffN, panReturnCam->OffS,
+                                                    destX, destZ);
+                                            } else {
+                                                clampPointToZone(nativeTargetAt[0], nativeTargetAt[2],
+                                                                 frameZoom, destX, destZ);
+                                            }
+
+                                            const bool destClamped =
+                                                std::hypot(destX - nativeTargetAt[0],
+                                                           destZ - nativeTargetAt[2]) > 0.05F;
+                                            if (startClamped || destClamped || mNativePan.ZoomRemapArmed) {
+                                                if (!mNativePan.ZoomRemapArmed) {
+                                                    mNativePan.ZoomRemapArmed = true;
+                                                    // Anchor at previous frame's progress (prevP)
+                                                    // matching mLastFinalCamAt so arming mid-pan
+                                                    // never produces a 1-frame frac==0 velocity stall.
+                                                    mNativePan.ZoomAnchorP =
+                                                        (prevP < 0.95F) ? prevP : 0.0F;
                                                     mNativePan.ZoomAnchorX =
                                                         mHasLastFinalCamAt ? mLastFinalCamAtX
                                                                            : mNativePan.StartFinalX;
@@ -4713,51 +5222,7 @@ class AlbwRuntimeHooks {
                                                                            : mNativePan.StartFinalZ;
                                                     mNativePan.ZoomAnchorDistScale = mSmoothDistScale;
                                                 }
-                                                p = pTimer;
-                                            } else {
-                                                p = pZoom;
-                                            }
-                                        } else if (hasSteadyDest && panCompleting) {
-                                            const float finalPZoom = std::clamp(
-                                                (nativeSpan - mNativePan.StartNativeSpan) /
-                                                    (panReturnCam->NativeSpan - mNativePan.StartNativeSpan),
-                                                0.0F, 1.0F);
-                                            if (finalPZoom < 0.82F) {
-                                                mNativePan.SteadyDestRejected = true;
-                                                hasSteadyDest = false;
-                                            }
-                                        }
-                                        p = std::max(p, mNativePan.MaxP);
-                                        mNativePan.MaxP = p;
-
-                                        const bool startClamped =
-                                            std::hypot(mNativePan.StartFinalX - mNativePan.StartRawX,
-                                                       mNativePan.StartFinalZ - mNativePan.StartRawZ) >
-                                            0.05F;
-                                        float destX = nativeTargetAt[0];
-                                        float destZ = nativeTargetAt[2];
-                                        if (zoomingIn) {
-                                            if (startClamped) {
-                                                // Starting on a clamp wall (e.g. A26 Weather Vane):
-                                                // target raw destination so the camera leaves the
-                                                // receding wall immediately with zero kink/reversal.
-                                                destX = nativeTargetAt[0];
-                                                destZ = nativeTargetAt[2];
-                                            } else {
-                                                // Starting unclamped and approaching a clamp wall
-                                                // (e.g. A17 pan-left zoom-in): pace against the
-                                                // live frameZoom-clamped destination so deceleration
-                                                // into the moving wall stays strictly smooth.
-                                                clampPointToZone(nativeTargetAt[0], nativeTargetAt[2],
-                                                                 frameZoom, destX, destZ);
-                                            }
-                                        } else if (hasSteadyDest) {
-                                            // Target the verified return framing from frame 0 and
-                                            // couple Stage-2 zoom smoothly across the zoom-out.
-                                            const float endScale = 1.0F / panReturnCam->SafeZoom;
-                                            float panScale = 0.0F;
-                                            if (mNativePan.ZoomRemapArmed) {
-                                                const float fracScale =
+                                                const float frac =
                                                     (p >= 0.999F)
                                                         ? 1.0F
                                                         : std::clamp(
@@ -4765,141 +5230,87 @@ class AlbwRuntimeHooks {
                                                                   std::max(1.0e-4F,
                                                                            1.0F - mNativePan.ZoomAnchorP),
                                                               0.0F, 1.0F);
-                                                panScale =
-                                                    mNativePan.ZoomAnchorDistScale +
-                                                    (endScale - mNativePan.ZoomAnchorDistScale) * fracScale;
-                                            } else {
-                                                panScale =
-                                                    mNativePan.StartDistScale +
-                                                    (endScale - mNativePan.StartDistScale) * p;
+                                                float rx = mNativePan.ZoomAnchorX +
+                                                           (destX - mNativePan.ZoomAnchorX) * frac;
+                                                float rz = mNativePan.ZoomAnchorZ +
+                                                           (destZ - mNativePan.ZoomAnchorZ) * frac;
+                                                clampPointToZone(rx, rz, frameZoom, rx, rz);
+                                                appliedFinalAtX = rx;
+                                                appliedFinalAtZ = rz;
+                                                targetShiftX = rx - camAt[0];
+                                                targetShiftZ = rz - camAt[2];
+                                                haveAppliedFinalAt = true;
+                                                directShiftApply = true;
+                                                mEdgeShiftBlending = false;
+                                                remappedNativePan = true;
                                             }
-                                            panScale = std::min(panScale, targetDistScalePreview);
-                                            directDistScaleApply = true;
-                                            appliedDistScale = panScale;
-                                            frameZoom = 1.0F / panScale;
-                                            computeClampedShift(frameZoom, clampedSx, clampedSz);
-                                            curClampedX = camAt[0] + clampedSx;
-                                            curClampedZ = camAt[2] + clampedSz;
-
-                                            float curOffL = 0.0F;
-                                            float curOffR = 0.0F;
-                                            float curOffN = 0.0F;
-                                            float curOffS = 0.0F;
-                                            frustumOffsets(frameZoom, curOffL, curOffR, curOffN, curOffS);
-                                            clampPointWithOffsets(
-                                                nativeTargetAt[0], nativeTargetAt[2],
-                                                std::max(curOffL, panReturnCam->OffL),
-                                                std::max(curOffR, panReturnCam->OffR),
-                                                std::max(curOffN, panReturnCam->OffN),
-                                                std::max(curOffS, panReturnCam->OffS),
-                                                destX, destZ);
                                         } else {
+                                            float endClampedX = nativeTargetAt[0];
+                                            float endClampedZ = nativeTargetAt[2];
                                             clampPointToZone(nativeTargetAt[0], nativeTargetAt[2],
-                                                             frameZoom, destX, destZ);
-                                        }
-
-                                        const bool destClamped =
-                                            std::hypot(destX - nativeTargetAt[0],
-                                                       destZ - nativeTargetAt[2]) > 0.05F;
-                                        if (startClamped || destClamped || mNativePan.ZoomRemapArmed) {
-                                            if (!mNativePan.ZoomRemapArmed) {
-                                                mNativePan.ZoomRemapArmed = true;
-                                                mNativePan.ZoomAnchorP = (p < 0.95F) ? p : 0.0F;
-                                                mNativePan.ZoomAnchorX =
-                                                    mHasLastFinalCamAt ? mLastFinalCamAtX
-                                                                       : mNativePan.StartFinalX;
-                                                mNativePan.ZoomAnchorZ =
-                                                    mHasLastFinalCamAt ? mLastFinalCamAtZ
-                                                                       : mNativePan.StartFinalZ;
-                                                mNativePan.ZoomAnchorDistScale = mSmoothDistScale;
+                                                             frameZoom, endClampedX, endClampedZ);
+                                            const bool startClamped =
+                                                std::hypot(mNativePan.StartFinalX - mNativePan.StartRawX,
+                                                           mNativePan.StartFinalZ - mNativePan.StartRawZ) >
+                                                0.05F;
+                                            const bool endClamped =
+                                                std::hypot(endClampedX - nativeTargetAt[0],
+                                                           endClampedZ - nativeTargetAt[2]) > 0.05F;
+                                            const float vx = nativeTargetAt[0] - mNativePan.StartRawX;
+                                            const float vz = nativeTargetAt[2] - mNativePan.StartRawZ;
+                                            const float lenSq = vx * vx + vz * vz;
+                                            if ((startClamped || endClamped) &&
+                                                lenSq >= 4.0F && lenSq <= 45.0F * 45.0F) {
+                                                float p = 1.0F;
+                                                if (panCompleting) {
+                                                    p = 1.0F;
+                                                } else if (settleHalfStep) {
+                                                    mNativePan.SawSettleHalfStep = true;
+                                                    p = 0.5F * (prevP + 1.0F);
+                                                } else {
+                                                    p = std::clamp(
+                                                        ((camAt[0] - mNativePan.StartRawX) * vx +
+                                                         (camAt[2] - mNativePan.StartRawZ) * vz) /
+                                                            lenSq,
+                                                        0.0F, 1.0F);
+                                                }
+                                                mNativePan.PrevP = prevP;
+                                                p = std::max(p, prevP);
+                                                mNativePan.MaxP = p;
+                                                float rx = mNativePan.StartFinalX +
+                                                           (endClampedX - mNativePan.StartFinalX) * p;
+                                                float rz = mNativePan.StartFinalZ +
+                                                           (endClampedZ - mNativePan.StartFinalZ) * p;
+                                                float safeRx = rx;
+                                                float safeRz = rz;
+                                                clampPointToZone(rx, rz, frameZoom, safeRx, safeRz);
+                                                const float seamSlackX =
+                                                    (1.0F - p) * mNativePan.InitialSeamSlackX;
+                                                const float seamSlackZ =
+                                                    (1.0F - p) * mNativePan.InitialSeamSlackZ;
+                                                if (seamSlackX > 1e-4F && rx > safeRx) {
+                                                    rx = std::min(rx, safeRx + seamSlackX);
+                                                } else if (seamSlackX < -1e-4F && rx < safeRx) {
+                                                    rx = std::max(rx, safeRx + seamSlackX);
+                                                } else {
+                                                    rx = safeRx;
+                                                }
+                                                if (seamSlackZ > 1e-4F && rz > safeRz) {
+                                                    rz = std::min(rz, safeRz + seamSlackZ);
+                                                } else if (seamSlackZ < -1e-4F && rz < safeRz) {
+                                                    rz = std::max(rz, safeRz + seamSlackZ);
+                                                } else {
+                                                    rz = safeRz;
+                                                }
+                                                appliedFinalAtX = rx;
+                                                appliedFinalAtZ = rz;
+                                                targetShiftX = rx - camAt[0];
+                                                targetShiftZ = rz - camAt[2];
+                                                haveAppliedFinalAt = true;
+                                                directShiftApply = true;
+                                                mEdgeShiftBlending = false;
+                                                remappedNativePan = true;
                                             }
-                                            const float frac =
-                                                (p >= 0.999F)
-                                                    ? 1.0F
-                                                    : std::clamp(
-                                                          (p - mNativePan.ZoomAnchorP) /
-                                                              std::max(1.0e-4F,
-                                                                       1.0F - mNativePan.ZoomAnchorP),
-                                                          0.0F, 1.0F);
-                                            float rx = mNativePan.ZoomAnchorX +
-                                                       (destX - mNativePan.ZoomAnchorX) * frac;
-                                            float rz = mNativePan.ZoomAnchorZ +
-                                                       (destZ - mNativePan.ZoomAnchorZ) * frac;
-                                            clampPointToZone(rx, rz, frameZoom, rx, rz);
-                                            appliedFinalAtX = rx;
-                                            appliedFinalAtZ = rz;
-                                            targetShiftX = rx - camAt[0];
-                                            targetShiftZ = rz - camAt[2];
-                                            haveAppliedFinalAt = true;
-                                            directShiftApply = true;
-                                            mEdgeShiftBlending = false;
-                                            remappedNativePan = true;
-                                        }
-                                    } else {
-                                        float endClampedX = nativeTargetAt[0];
-                                        float endClampedZ = nativeTargetAt[2];
-                                        clampPointToZone(nativeTargetAt[0], nativeTargetAt[2],
-                                                         frameZoom, endClampedX, endClampedZ);
-                                        const bool startClamped =
-                                            std::hypot(mNativePan.StartFinalX - mNativePan.StartRawX,
-                                                       mNativePan.StartFinalZ - mNativePan.StartRawZ) >
-                                            0.05F;
-                                        const bool endClamped =
-                                            std::hypot(endClampedX - nativeTargetAt[0],
-                                                       endClampedZ - nativeTargetAt[2]) > 0.05F;
-                                        const float vx = nativeTargetAt[0] - mNativePan.StartRawX;
-                                        const float vz = nativeTargetAt[2] - mNativePan.StartRawZ;
-                                        const float lenSq = vx * vx + vz * vz;
-                                        if ((startClamped || endClamped) &&
-                                            lenSq >= 4.0F && lenSq <= 45.0F * 45.0F) {
-                                            float p = 1.0F;
-                                            if (panCompleting) {
-                                                p = 1.0F;
-                                            } else if (settleHalfStep) {
-                                                mNativePan.SawSettleHalfStep = true;
-                                                p = 0.5F * (mNativePan.MaxP + 1.0F);
-                                            } else {
-                                                p = std::clamp(
-                                                    ((camAt[0] - mNativePan.StartRawX) * vx +
-                                                     (camAt[2] - mNativePan.StartRawZ) * vz) /
-                                                        lenSq,
-                                                    0.0F, 1.0F);
-                                            }
-                                            p = std::max(p, mNativePan.MaxP);
-                                            mNativePan.MaxP = p;
-                                            float rx = mNativePan.StartFinalX +
-                                                       (endClampedX - mNativePan.StartFinalX) * p;
-                                            float rz = mNativePan.StartFinalZ +
-                                                       (endClampedZ - mNativePan.StartFinalZ) * p;
-                                            float safeRx = rx;
-                                            float safeRz = rz;
-                                            clampPointToZone(rx, rz, frameZoom, safeRx, safeRz);
-                                            const float seamSlackX =
-                                                (1.0F - p) * mNativePan.InitialSeamSlackX;
-                                            const float seamSlackZ =
-                                                (1.0F - p) * mNativePan.InitialSeamSlackZ;
-                                            if (seamSlackX > 1e-4F && rx > safeRx) {
-                                                rx = std::min(rx, safeRx + seamSlackX);
-                                            } else if (seamSlackX < -1e-4F && rx < safeRx) {
-                                                rx = std::max(rx, safeRx + seamSlackX);
-                                            } else {
-                                                rx = safeRx;
-                                            }
-                                            if (seamSlackZ > 1e-4F && rz > safeRz) {
-                                                rz = std::min(rz, safeRz + seamSlackZ);
-                                            } else if (seamSlackZ < -1e-4F && rz < safeRz) {
-                                                rz = std::max(rz, safeRz + seamSlackZ);
-                                            } else {
-                                                rz = safeRz;
-                                            }
-                                            appliedFinalAtX = rx;
-                                            appliedFinalAtZ = rz;
-                                            targetShiftX = rx - camAt[0];
-                                            targetShiftZ = rz - camAt[2];
-                                            haveAppliedFinalAt = true;
-                                            directShiftApply = true;
-                                            mEdgeShiftBlending = false;
-                                            remappedNativePan = true;
                                         }
                                     }
                                     if (sameNativeTotal) {
@@ -4924,7 +5335,8 @@ class AlbwRuntimeHooks {
                             // event zooms that animate camPos/camAt/fovyDeg without using
                             // GameCamera's +0x10C/+0x110 interpolator timer).
                             bool remappedZoomTransition = false;
-                            if (!remappedNativePan && allowRigidShift && !hardCamCut &&
+                            if (!remappedNativePan && !exactTargetNativePan &&
+                                allowRigidShift && !hardCamCut &&
                                 !zone.HasExcludeRect && !elevatedZoneActive &&
                                 !mCameraZoomSnapNextGameplay && mHasLastFinalCamAt &&
                                 mHasPrevNativeSpan) {
@@ -5007,11 +5419,30 @@ class AlbwRuntimeHooks {
                                         zProg = std::max(zProg, mZoomTransition.MaxP);
                                         mZoomTransition.MaxP = zProg;
 
-                                        const float endScale = 1.0F / zDest.SafeZoom;
-                                        const float panScale = std::min(
-                                            targetDistScalePreview,
+                                        const float effZDestZoom =
+                                            a17CutsceneZoomFloor
+                                                ? std::max(zDest.SafeZoom, kFieldLightA17CutsceneMinZoom)
+                                                : zDest.SafeZoom;
+                                        const float endScale = 1.0F / effZDestZoom;
+                                        float panScale =
                                             mZoomTransition.StartDistScale +
-                                                (endScale - mZoomTransition.StartDistScale) * zProg);
+                                            (endScale - mZoomTransition.StartDistScale) * zProg;
+                                        if (mZoomTransition.StartNativeSpan > 1.0e-3F &&
+                                            zDest.NativeSpan > 1.0e-3F && nativeSpan > 1.0e-3F) {
+                                            const float startEff =
+                                                mZoomTransition.StartNativeSpan *
+                                                mZoomTransition.StartDistScale;
+                                            const float endEff = zDest.NativeSpan * endScale;
+                                            const float desiredEff =
+                                                startEff + (endEff - startEff) * zProg;
+                                            const float loScale =
+                                                std::min(mZoomTransition.StartDistScale, endScale);
+                                            const float hiScale =
+                                                std::max(mZoomTransition.StartDistScale, endScale);
+                                            panScale = std::clamp(desiredEff / nativeSpan,
+                                                                  loScale, hiScale);
+                                        }
+                                        panScale = std::min(panScale, targetDistScalePreview);
                                         directDistScaleApply = true;
                                         appliedDistScale = panScale;
                                         frameZoom = 1.0F / panScale;
@@ -5019,19 +5450,12 @@ class AlbwRuntimeHooks {
                                         curClampedX = camAt[0] + clampedSx;
                                         curClampedZ = camAt[2] + clampedSz;
 
-                                        float curOffL = 0.0F;
-                                        float curOffR = 0.0F;
-                                        float curOffN = 0.0F;
-                                        float curOffS = 0.0F;
-                                        frustumOffsets(frameZoom, curOffL, curOffR, curOffN, curOffS);
                                         float steadyDestX = camAt[0];
                                         float steadyDestZ = camAt[2];
                                         clampPointWithOffsets(
                                             camAt[0], camAt[2],
-                                            std::max(curOffL, zDest.OffL),
-                                            std::max(curOffR, zDest.OffR),
-                                            std::max(curOffN, zDest.OffN),
-                                            std::max(curOffS, zDest.OffS),
+                                            zDest.OffL, zDest.OffR,
+                                            zDest.OffN, zDest.OffS,
                                             steadyDestX, steadyDestZ);
 
                                         float rx = mZoomTransition.StartFinalX +
@@ -5325,10 +5749,14 @@ class AlbwRuntimeHooks {
                     // Deadband on elevated VR stages prevents micro-pumping over
                     // Death Mountain stairs and ledges.
                 } else {
+                    constexpr float kA17CutsceneZoomInAlpha = 0.10F;
                     const float smoothAlpha =
                         elevatedZoneActive
                             ? ((diff < 0.0F) ? 0.24F : kCameraZoomSmoothOutAlpha)
-                            : ((diff < 0.0F) ? kCameraZoomSmoothInAlpha : kCameraZoomSmoothOutAlpha);
+                            : ((diff < 0.0F)
+                                   ? (a17GentleZoomIn ? kA17CutsceneZoomInAlpha
+                                                      : kCameraZoomSmoothInAlpha)
+                                   : kCameraZoomSmoothOutAlpha);
                     mSmoothDistScale += diff * smoothAlpha;
                     if (std::fabs(targetDistScale - mSmoothDistScale) < kCameraZoomSnapEpsilon) {
                         mSmoothDistScale = targetDistScale;
@@ -6113,10 +6541,13 @@ class AlbwRuntimeHooks {
         int32_t Area = -1;
         int32_t NativeTotal = 0;
         int32_t LastRemAfter = -1;
+        int32_t InterpMode = 0;
         bool SawSettleHalfStep = false;
+        bool HasExactTarget = false;
         bool IsZoomPan = false;
         bool ZoomRemapArmed = false;
         bool SteadyDestRejected = false;
+        bool SteadyRejectActive = false;
         float StartRawX = 0.0F;
         float StartRawZ = 0.0F;
         float StartFinalX = 0.0F;
@@ -6130,6 +6561,10 @@ class AlbwRuntimeHooks {
         float ZoomAnchorX = 0.0F;
         float ZoomAnchorZ = 0.0F;
         float ZoomAnchorDistScale = 1.0F;
+        float SteadyRejectPStart = 0.0F;
+        float SteadyRejectTimerStart = 0.0F;
+        float PrevP = 0.0F;
+        float PrevPTimer = 0.0F;
         float MaxP = 0.0F;
     };
 
