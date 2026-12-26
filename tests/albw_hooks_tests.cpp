@@ -3518,55 +3518,210 @@ void TestAlbwTitleProfileUiPolish() {
             "Dialogue transform must cover translucent outer-glow wings at 0.80x");
     Require(p.UpperHudRegionCount >= 6U,
             "ALBW profile must declare Energy, Hearts, A-prompt, and Rupee-suppress upper regions");
-    // Heart Row 1 region (index 3) must cover low-health pulsing golden halo [204.4..239.8].
-    const auto& heartRow1 = p.UpperHudRegions[3];
-    Require(heartRow1.SrcTop <= 204.0F && heartRow1.SrcBottom >= 241.0F &&
+    // Dungeon key suppressor (index 2) must precede hearts and cover keys
+    // shifted up +14 px in 2-row mode (y=[174.9..206.8]) and pre-stamina keys.
+    const auto& dungeonKeys = p.UpperHudRegions[2];
+    Require(dungeonKeys.Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
+                dungeonKeys.RequireLowerHudPresent &&
+                dungeonKeys.SrcLeft <= 0.0F && dungeonKeys.SrcTop <= 168.0F &&
+                dungeonKeys.SrcBottom >= 226.0F &&
+                dungeonKeys.MinDrawWidth <= 24.0F && dungeonKeys.MinDrawHeight <= 24.0F &&
+                dungeonKeys.RequiredTextureWidth == 32U &&
+                dungeonKeys.RequiredTextureHeight == 32U,
+            "Dungeon key suppressor must precede hearts and cover 2-row shifted and pre-stamina keys");
+    // Unified 2-row hearts region (index 3, gated on Probe 4 bit 16) must cover
+    // Row 1, Row 2, combined Row 1+2 PICA batches (drawH=30), and active
+    // P_HeartFrameL_00 halo on Row 1 [196.9..228.8] and Row 2 [210.8..242.8].
+    const auto& heartsTwoRow = p.UpperHudRegions[3];
+    Require(heartsTwoRow.SrcTop <= 188.0F && heartsTwoRow.SrcBottom >= 244.0F &&
+                heartsTwoRow.MaxDrawHeight >= 44.0F &&
+                heartsTwoRow.RequireUpperProbeMask == 16U &&
+                heartsTwoRow.ExcludeUpperProbeMask == 0U &&
+                ApproxEqual(heartsTwoRow.AnchorY, 204.8F) &&
+                ApproxEqual(heartsTwoRow.TargetY, 9.0F) &&
+                heartsTwoRow.DialogReaction == Sm3dlNativeGame::HudDialogReaction::HideOnAnyDialog,
+            "Unified 2-row heart region must anchor Row 1 at y=9 and cover multi-row batches + halos");
+    // 1-row heart region (index 4, Probe 4 excluded) must cover active/low-health halo.
+    const auto& heartRow1 = p.UpperHudRegions[4];
+    Require(heartRow1.SrcTop <= 204.0F && heartRow1.SrcBottom >= 244.0F &&
                 heartRow1.MaxDrawHeight >= 38.0F &&
+                heartRow1.RequireUpperProbeMask == 0U &&
+                heartRow1.ExcludeUpperProbeMask == 16U &&
+                ApproxEqual(heartRow1.AnchorY, 218.8F) &&
+                ApproxEqual(heartRow1.TargetY, 9.0F) &&
                 heartRow1.DialogReaction == Sm3dlNativeGame::HudDialogReaction::HideOnAnyDialog,
-            "Heart Row 1 region must capture pulsing low-health golden halo and hide on dialogue");
-    // Bottom-right [A] action prompt (index 4) must require lower HUD presence
-    // so black save-load Triforce outlines are never relocated.
-    // Bottom-right [A] action prompt (index 4) must require lower HUD presence,
+            "Heart 1-row region must capture pulsing low-health golden halo and hide on dialogue");
+    // Bottom-right [A] action prompt (index 5) must require lower HUD presence,
     // carry grace frames, and slide margin so it stays locked through dialogue exit.
-    Require(p.UpperHudRegions[4].RequireLowerHudPresent &&
-                p.UpperHudRegions[4].LowerHudGraceFrames >= 3U &&
-                p.UpperHudRegions[4].OffscreenSlideMargin >= 48.0F,
+    Require(p.UpperHudRegions[5].RequireLowerHudPresent &&
+                p.UpperHudRegions[5].LowerHudGraceFrames >= 3U &&
+                p.UpperHudRegions[5].OffscreenSlideMargin >= 48.0F,
             "Bottom-right A-prompt region must stay anchored through dialogue exit");
-    // Currency probes (3) + Energy Gauge tutorial arrow probe (1) + multi-currency
-    // upper regions (indices 5..9) + off-bottom catch (indices 10, 11) + dungeon keys suppressor (12) + dungeon floor banner (13).
-    Require(p.UpperDrawProbeCount == 4U && p.UpperHudRegionCount == 14U &&
+    // Currency probes (3) + Energy Gauge tutorial arrow probe (1) + 2-row hearts
+    // probe (1, active once starboard-ctr raises kMaxUpperDrawProbes >= 5) +
+    // multi-currency upper regions (indices 6..10) + off-bottom catch (indices 11, 12) +
+    // dungeon floor banner (index 13).
+    constexpr uint8_t kExpectedUpperDrawProbes =
+        (Sm3dlNativeGame::CtrTitleProfile::kMaxUpperDrawProbes >= 5U) ? 5U : 4U;
+    Require(p.UpperDrawProbeCount == kExpectedUpperDrawProbes && p.UpperHudRegionCount == 14U &&
                 p.UpperHudRegions[0].ExcludeUpperProbeMask == 8U &&
                 p.UpperHudRegions[1].ExcludeUpperProbeMask == 8U &&
-                p.UpperHudRegions[5].Action == Sm3dlNativeGame::UpperHudAction::Relocate &&
-                p.UpperHudRegions[5].RequireUpperProbeMask == 2U &&
-                p.UpperHudRegions[6].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
-                p.UpperHudRegions[6].RequireUpperProbeMask == 1U &&
-                p.UpperHudRegions[6].RequireLowerHudPresent &&
-                p.UpperHudRegions[7].Action == Sm3dlNativeGame::UpperHudAction::Relocate &&
+                p.UpperHudRegions[6].Action == Sm3dlNativeGame::UpperHudAction::Relocate &&
+                p.UpperHudRegions[6].RequireUpperProbeMask == 2U &&
+                p.UpperHudRegions[7].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
                 p.UpperHudRegions[7].RequireUpperProbeMask == 1U &&
-                !p.UpperHudRegions[7].RequireLowerHudPresent &&
-                p.UpperHudRegions[8].RequireUpperProbeMask == 4U &&
-                p.UpperHudRegions[8].ExcludeUpperProbeMask == 1U &&
-                p.UpperHudRegions[8].RequireLowerHudPresent &&
-                p.UpperHudRegions[8].TargetY > 50.0F &&
+                p.UpperHudRegions[7].RequireLowerHudPresent &&
+                p.UpperHudRegions[8].Action == Sm3dlNativeGame::UpperHudAction::Relocate &&
+                p.UpperHudRegions[8].RequireUpperProbeMask == 1U &&
+                !p.UpperHudRegions[8].RequireLowerHudPresent &&
                 p.UpperHudRegions[9].RequireUpperProbeMask == 4U &&
-                !p.UpperHudRegions[9].RequireLowerHudPresent &&
-                p.UpperHudRegions[10].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
-                p.UpperHudRegions[10].SuppressDuringWideOverlay &&
-                p.UpperHudRegions[10].SrcBottom >= 320.0F &&
+                p.UpperHudRegions[9].ExcludeUpperProbeMask == 1U &&
+                p.UpperHudRegions[9].RequireLowerHudPresent &&
+                p.UpperHudRegions[9].TargetY > 50.0F &&
+                p.UpperHudRegions[10].RequireUpperProbeMask == 4U &&
+                !p.UpperHudRegions[10].RequireLowerHudPresent &&
                 p.UpperHudRegions[11].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
-                p.UpperHudRegions[11].ExcludeUpperProbeMask == 8U &&
                 p.UpperHudRegions[11].SuppressDuringWideOverlay &&
-                p.UpperHudRegions[11].SrcBottom >= 340.0F &&
+                p.UpperHudRegions[11].SrcBottom >= 320.0F &&
                 p.UpperHudRegions[12].Action == Sm3dlNativeGame::UpperHudAction::Suppress &&
-                p.UpperHudRegions[12].RequireLowerHudPresent &&
-                p.UpperHudRegions[12].RequiredTextureWidth == 32U &&
-                p.UpperHudRegions[12].RequiredTextureHeight == 32U &&
+                p.UpperHudRegions[12].ExcludeUpperProbeMask == 8U &&
+                p.UpperHudRegions[12].SuppressDuringWideOverlay &&
+                p.UpperHudRegions[12].SrcBottom >= 340.0F &&
                 p.UpperHudRegions[13].SrcLeft <= 0.0F && p.UpperHudRegions[13].SrcTop <= -4.0F &&
                 p.UpperHudRegions[13].SrcRight >= 108.0F && p.UpperHudRegions[13].SrcBottom >= 64.0F &&
                 p.UpperHudRegions[13].MaxDrawWidth >= 96.0F && p.UpperHudRegions[13].MaxDrawHeight >= 64.0F &&
                 p.UpperHudRegions[13].MinDrawWidth <= 4.0F && p.UpperHudRegions[13].MinDrawHeight <= 4.0F,
-            "Currency/tutorial probes, regions, off-bottom catch, dungeon key suppressor, and full animated floor banner must be configured");
+            "Currency/tutorial/2-row probes, regions, off-bottom catch, and full animated floor banner must be configured");
+    if constexpr (Sm3dlNativeGame::CtrTitleProfile::kMaxUpperDrawProbes >= 5U) {
+        const auto& twoRowProbe = p.UpperDrawProbes[4];
+        Require(twoRowProbe.RequiredTextureWidth == 16U &&
+                    twoRowProbe.RequiredTextureHeight == 16U &&
+                    twoRowProbe.SrcBottom <= 220.0F && twoRowProbe.SrcTop >= 198.0F,
+                "Probe 4 must be registered in UpperDrawProbes[4] when kMaxUpperDrawProbes >= 5");
+    }
+    // Exhaustive simulation of Probe 4 + UpperHudRegions across 1-row (3..10 hearts)
+    // and 2-row (11..20 hearts) modes, multi-row PICA batches, active heart halos,
+    // full-heal sparkles, and shifted dungeon keys.
+    {
+        constexpr float kTol = 2.5F;
+        constexpr float kZScale = 0.99815F;
+        const auto twoRowProbe = MakeAlbwTwoRowHeartsProbe();
+        const auto matchesProbe = [&](float l, float t, float r, float b,
+                                      uint16_t tw, uint16_t th) {
+            const float w = r - l;
+            const float h = b - t;
+            return tw == twoRowProbe.RequiredTextureWidth &&
+                   th == twoRowProbe.RequiredTextureHeight &&
+                   l >= twoRowProbe.SrcLeft - kTol && r <= twoRowProbe.SrcRight + kTol &&
+                   t >= twoRowProbe.SrcTop - kTol && b <= twoRowProbe.SrcBottom + kTol &&
+                   w >= twoRowProbe.MinDrawWidth && w <= twoRowProbe.MaxDrawWidth &&
+                   h >= twoRowProbe.MinDrawHeight && h <= twoRowProbe.MaxDrawHeight;
+        };
+        const auto matchRegion = [&](float l, float t, float r, float b,
+                                     uint16_t tw, uint16_t th, uint8_t probeMask) -> int {
+            const float w = r - l;
+            const float h = b - t;
+            for (uint8_t i = 0U; i < p.UpperHudRegionCount; ++i) {
+                const auto& reg = p.UpperHudRegions[i];
+                if (reg.RequiredTextureWidth != 0U && tw != reg.RequiredTextureWidth) continue;
+                if (reg.RequiredTextureHeight != 0U && th != reg.RequiredTextureHeight) continue;
+                if (reg.RequireUpperProbeMask != 0U &&
+                    (probeMask & reg.RequireUpperProbeMask) != reg.RequireUpperProbeMask) continue;
+                if (reg.ExcludeUpperProbeMask != 0U &&
+                    (probeMask & reg.ExcludeUpperProbeMask) != 0U) continue;
+                if (l >= reg.SrcLeft - kTol && r <= reg.SrcRight + kTol &&
+                    t >= reg.SrcTop - kTol && b <= reg.SrcBottom + kTol &&
+                    w >= reg.MinDrawWidth && w <= reg.MaxDrawWidth &&
+                    h >= reg.MinDrawHeight && h <= reg.MaxDrawHeight) {
+                    return static_cast<int>(i);
+                }
+            }
+            return -1;
+        };
+        const auto screenRect = [](float cxLyt, float cyLyt, float w, float h) {
+            return std::array<float, 4>{
+                200.0F + (cxLyt - w * 0.5F) * kZScale,
+                120.0F - (cyLyt + h * 0.5F) * kZScale,
+                200.0F + (cxLyt + w * 0.5F) * kZScale,
+                120.0F - (cyLyt - h * 0.5F) * kZScale};
+        };
+        const auto relocY = [](const Sm3dlNativeGame::CtrTitleProfile::UpperHudRegion& reg,
+                               float srcY) {
+            return reg.TargetY + (srcY - reg.AnchorY) * reg.Scale;
+        };
+
+        // 1. 1-row mode (<= 10 hearts): NO 1-row pane may ever trigger Probe 4.
+        const auto r1Slot0 = screenRect(-154.0F, -107.0F, 16.0F, 16.0F);
+        const auto r1Halo = screenRect(-154.0F, -107.0F, 32.0F, 32.0F);
+        const auto r1Fx0Full = screenRect(-165.0F, -99.0F, 16.0F, 16.0F);
+        const auto r1Fx0Min = screenRect(-165.0F, -99.0F, 9.6F, 9.6F);
+        const auto r1Fx1Full = screenRect(-18.0F, -113.0F, 16.0F, 16.0F);
+        const auto r1Key = screenRect(-154.0F, -85.0F, 32.0F, 32.0F);
+        const auto r1KeyPreStam = screenRect(-182.0F, -85.0F, 32.0F, 32.0F);
+        Require(!matchesProbe(r1Slot0[0], r1Slot0[1], r1Slot0[2], r1Slot0[3], 16U, 16U) &&
+                    !matchesProbe(r1Halo[0], r1Halo[1], r1Halo[2], r1Halo[3], 16U, 32U) &&
+                    !matchesProbe(r1Fx0Full[0], r1Fx0Full[1], r1Fx0Full[2], r1Fx0Full[3], 16U, 16U) &&
+                    !matchesProbe(r1Fx0Min[0], r1Fx0Min[1], r1Fx0Min[2], r1Fx0Min[3], 16U, 16U) &&
+                    !matchesProbe(r1Fx1Full[0], r1Fx1Full[1], r1Fx1Full[2], r1Fx1Full[3], 16U, 16U) &&
+                    !matchesProbe(r1Key[0], r1Key[1], r1Key[2], r1Key[3], 32U, 32U),
+                "1-row hearts, halos, sparkles, and dungeon keys must never trigger Probe 4");
+        Require(matchRegion(r1Slot0[0], r1Slot0[1], r1Slot0[2], r1Slot0[3], 16U, 16U, 0U) == 4 &&
+                    matchRegion(r1Halo[0], r1Halo[1], r1Halo[2], r1Halo[3], 16U, 32U, 0U) == 4 &&
+                    matchRegion(r1Key[0], r1Key[1], r1Key[2], r1Key[3], 32U, 32U, 0U) == 2 &&
+                    matchRegion(r1KeyPreStam[0], r1KeyPreStam[1], r1KeyPreStam[2], r1KeyPreStam[3], 32U, 32U, 0U) == 2,
+                "1-row hearts/halos route to index 4 and 1-row/pre-stamina keys suppress at index 2");
+        Require(std::fabs(relocY(p.UpperHudRegions[4], r1Slot0[1]) - 9.0F) < 0.05F,
+                "1-row hearts stay flush at y=9.0");
+
+        // 2. 2-row mode (11..20 hearts): pigeonhole check across ALL (maxHearts, curHp).
+        for (int maxHearts = 11; maxHearts <= 20; ++maxHearts) {
+            for (int curHp = 0; curHp <= maxHearts * 4; ++curHp) {
+                const int activeIdx = (curHp > 0) ? ((curHp - 1) / 4) : -1;
+                // First inactive batch drawn is Batch 1 (full hearts 0..activeIdx-1)
+                // when activeIdx >= 1, else Batch 2 (empty hearts starting at 0 or 1).
+                // Uniform batcher flushes <= 7 quads; first flush is always Row-1-only.
+                const int firstSlot = (activeIdx == 0) ? 1 : 0;
+                const int availRow1 = (activeIdx >= 1) ? std::min(activeIdx, 10) : (10 - firstSlot);
+                const int batchCount = std::min(availRow1, 7);
+                const auto bFirst = screenRect(-154.0F + 14.0F * static_cast<float>(firstSlot), -93.0F, 16.0F, 16.0F);
+                const auto bLast = screenRect(-154.0F + 14.0F * static_cast<float>(firstSlot + batchCount - 1), -93.0F, 16.0F, 16.0F);
+                Require(matchesProbe(bFirst[0], bFirst[1], bLast[2], bLast[3], 16U, 16U),
+                        "2-row first heart batch must always trigger Probe 4 for every maxHearts 11..20 and HP");
+            }
+        }
+
+        // 3. Exact player-reported scenario: 11 max hearts, 6 filled (#1..#5 full,
+        //    #6 active with 32x32 P_HeartFrameL_00 halo, #7..#8 empty, {#9,#10,#11}
+        //    combined two-row empty batch), plus Row-2 active halo & shifted keys.
+        const auto pRow1 = screenRect(-154.0F, -93.0F, 16.0F, 16.0F); // #1
+        const auto pRow2 = screenRect(-154.0F, -107.0F, 16.0F, 16.0F); // #11
+        const auto pCombinedL = screenRect(-154.0F, -93.0F, 16.0F, 16.0F);
+        const auto pCombinedR = screenRect(-28.0F, -107.0F, 16.0F, 16.0F); // spans Row 1 + Row 2 (drawH=29.95)
+        const auto pHaloRow1 = screenRect(-84.0F, -93.0F, 32.0F, 32.0F); // #6 active halo [100.2..132.1, 196.9..228.8]
+        const auto pHaloRow2 = screenRect(-154.0F, -107.0F, 32.0F, 32.0F); // #11 active halo [30.3..62.3, 210.8..242.8]
+        const auto pHaloRow2Pulse = screenRect(-154.0F, -107.0F, 36.8F, 36.8F); // low-health pulse s=1.15
+        const auto pKey2Row = screenRect(-154.0F, -71.0F, 32.0F, 32.0F); // shifted up +14 px [174.9..206.8]
+        const auto pKeyOutFx = screenRect(-154.0F, -71.0F, 25.6F, 25.6F);
+        Require(matchRegion(pRow1[0], pRow1[1], pRow1[2], pRow1[3], 16U, 16U, 16U) == 3 &&
+                    matchRegion(pRow2[0], pRow2[1], pRow2[2], pRow2[3], 16U, 16U, 16U) == 3 &&
+                    matchRegion(pCombinedL[0], pCombinedL[1], pCombinedR[2], pCombinedR[3], 16U, 16U, 16U) == 3 &&
+                    matchRegion(pHaloRow1[0], pHaloRow1[1], pHaloRow1[2], pHaloRow1[3], 16U, 32U, 16U) == 3 &&
+                    matchRegion(pHaloRow2[0], pHaloRow2[1], pHaloRow2[2], pHaloRow2[3], 16U, 32U, 16U) == 3 &&
+                    matchRegion(pHaloRow2Pulse[0], pHaloRow2Pulse[1], pHaloRow2Pulse[2], pHaloRow2Pulse[3], 16U, 32U, 16U) == 3 &&
+                    matchRegion(pKey2Row[0], pKey2Row[1], pKey2Row[2], pKey2Row[3], 32U, 32U, 16U) == 2 &&
+                    matchRegion(pKeyOutFx[0], pKeyOutFx[1], pKeyOutFx[2], pKeyOutFx[3], 32U, 32U, 16U) == 2,
+                "All 2-row hearts, multi-row batches, and Row-1/Row-2 halos route to unified index 3 while keys suppress at index 2");
+        const float yRow1 = relocY(p.UpperHudRegions[3], pRow1[1]);
+        const float yRow2 = relocY(p.UpperHudRegions[3], pRow2[1]);
+        const float yHalo1Top = relocY(p.UpperHudRegions[3], pHaloRow1[1]);
+        const float yHalo1Bot = relocY(p.UpperHudRegions[3], pHaloRow1[3]);
+        const float yRow1Mid = 0.5F * (yRow1 + relocY(p.UpperHudRegions[3], pRow1[3]));
+        Require(std::fabs(yRow1 - 9.0F) < 0.05F &&
+                    std::fabs((yRow2 - yRow1) - 14.0F * kZScale * 0.74F) < 0.05F &&
+                    yRow2 > yRow1 && yHalo1Top > 2.5F &&
+                    std::fabs(0.5F * (yHalo1Top + yHalo1Bot) - yRow1Mid) < 0.05F,
+                "2-row hearts place Row 1 at y=9, Row 2 directly beneath at 10.34px pitch, and center active halo pixel-exact");
+    }
     Require(p.PopupTransform.Enabled && p.PopupTransform.ProbeTextureWidth == 64U &&
                 p.PopupTransform.ProbeTextureHeight == 32U && p.PopupTransform.ProbeMinVertexCount == 12U &&
                 p.PopupTransform.Scale > 0.45F && p.PopupTransform.Scale < 0.70F,
@@ -9130,13 +9285,15 @@ int main() {
                     r.MaxDrawWidth >= 32.0F && r.MaxDrawHeight >= 128.0F &&
                     r.MinDrawHeight <= 128.0F && r.SuppressBelowTop > 129.0F,
                 "stamina UpperHudRegion captures P_Caution_00 empty-energy pulse");
-        // Row 1 heart containers (UpperHudRegion #4, index 3): P_HeartS_00 dark
+        // 2-row (index 3) and 1-row (index 4) heart containers: P_HeartS_00 dark
         // base sits +1.0 px below P_Heart_00 (top ~= 220.8-221.2 when pulsed
         // small), so SuppressBelowTop must stay >= 222.0 to keep half-hearts opaque.
-        Require(profile.UpperHudRegionCount >= 4U &&
+        Require(profile.UpperHudRegionCount >= 5U &&
                     profile.UpperHudRegions[3].SuppressBelowTop >= 222.0F &&
-                    profile.UpperHudRegions[3].SuppressBelowTop <= 225.0F,
-                "row 1 heart UpperHudRegion keeps P_HeartS_00 dark backing opaque across pulse cycle");
+                    profile.UpperHudRegions[3].SuppressBelowTop <= 225.0F &&
+                    profile.UpperHudRegions[4].SuppressBelowTop >= 222.0F &&
+                    profile.UpperHudRegions[4].SuppressBelowTop <= 225.0F,
+                "2-row and 1-row heart UpperHudRegions keep P_HeartS_00 dark backing opaque across pulse cycle");
     }
 
     // Mother Maiamai cave tutorial (cStep_TutorialKinsta), overworld Maiamai

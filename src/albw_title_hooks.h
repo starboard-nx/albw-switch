@@ -93,6 +93,31 @@ static_assert([]() constexpr {
 inline constexpr uint32_t kAlbwHidA = 1U << 0U;
 inline constexpr uint32_t kAlbwHidStart = 1U << 3U;
 
+inline constexpr Sm3dlNativeGame::CtrTitleProfile::UpperDrawProbe
+MakeAlbwTwoRowHeartsProbe() noexcept {
+    // Probe 4 (bit 4 = 16): Row-1 hearts shifted up by +14 px when MaxHp > 40
+    // (11..20 hearts, Gm_MainGameSceneT_Position.bflan sets N_Position_00.ty =
+    // +14.0 -> P_HeartInactive_00 at y=[204.84..220.81], 16x16 texture).
+    // Strictly disjoint from all 1-row draws (hearts bottom=234.79, P_Effects_00
+    // bottom>=223.61, stamina non-16x16, dungeon keys 32x32) and guaranteed to
+    // fire on the very first heart batch for every (maxHearts in 11..20, any HP)
+    // because the uniform batcher flushes <= 7 quads and Row 1 draws before Row 2.
+    Sm3dlNativeGame::CtrTitleProfile::UpperDrawProbe p{};
+    p.SrcLeft = 8.0F;
+    p.SrcTop = 200.0F;
+    p.SrcRight = 186.0F;
+    p.SrcBottom = 219.5F;
+    p.MinDrawWidth = 14.0F;
+    p.MaxDrawWidth = 160.0F;
+    p.MinDrawHeight = 14.0F;
+    p.MaxDrawHeight = 19.0F;
+    p.RequiredTextureWidth = 16U;
+    p.RequiredTextureHeight = 16U;
+    p.TexturedOnly = true;
+    p.DepthlessOnly = true;
+    return p;
+}
+
 inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> titleId) {
     using Sm3dl::Renderer::UiOverlayAnchor;
     using Sm3dl::Renderer::UiOverlayLayoutSpec;
@@ -254,6 +279,10 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         energyTutorialArrowProbe.TexturedOnly = true;
         energyTutorialArrowProbe.DepthlessOnly = true;
         p.AddUpperDrawProbe(energyTutorialArrowProbe);
+
+        // Probe 4 (bit 4 = 16): Row-1 hearts in 2-row mode (11..20 hearts).
+        // Requires CtrTitleProfile::kMaxUpperDrawProbes >= 5U in starboard-ctr.
+        p.AddUpperDrawProbe(MakeAlbwTwoRowHeartsProbe());
     }
 
     // Upper-screen HUD relocation into the true 16:9 top-left 3.75% safe area
@@ -294,24 +323,53 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.DialogReaction = HudDialogReaction::HideOnAnyDialog;
         p.AddUpperHudRegion(r);
     }
-    // 3. Heart containers row 2 (hearts 11..20) -> directly beneath row 1 at (37, 22).
+    // 3. Suppress the buried bottom-left upper-screen dungeon key icons
+    //    (L_Key_00..04: P_Key_00 32x32 + P_OutEffects_00 25.6x25.6, 32x32 tex)
+    //    now rendered cleanly underneath Rupees at top-right by the native
+    //    Switch HUD overlay. Placed BEFORE the heart rules and widened upward
+    //    (SrcTop=168) + leftward (SrcLeft=0) so keys shifted up by +14 px in
+    //    2-row heart mode (y=[174.9..206.8]) and pre-stamina Sanctuary keys
+    //    (left=2.4) are never caught by the 2-row heart region.
     {
         CtrTitleProfile::UpperHudRegion r{};
-        r.SrcLeft = 34.0F; r.SrcTop = 196.0F; r.SrcRight = 198.0F; r.SrcBottom = 220.0F;
-        r.MaxDrawWidth = 164.0F; r.MaxDrawHeight = 22.0F;
-        r.AnchorX = 38.3F; r.AnchorY = 202.8F; r.TargetX = 37.0F; r.TargetY = 22.0F;
+        r.SrcLeft = 0.0F; r.SrcTop = 168.0F; r.SrcRight = 145.0F; r.SrcBottom = 226.0F;
+        r.MinDrawWidth = 24.0F; r.MaxDrawWidth = 38.0F;
+        r.MinDrawHeight = 24.0F; r.MaxDrawHeight = 38.0F;
+        r.RequiredTextureWidth = 32U; r.RequiredTextureHeight = 32U;
+        r.Action = UpperHudAction::Suppress;
+        r.RequireLowerHudPresent = true;
+        r.SuppressDuringWideOverlay = false;
+        p.AddUpperHudRegion(r);
+    }
+    // 4. Heart containers 2-row mode (11..20 hearts, gated by Probe 4 bit 16):
+    //    Gm_MainGameSceneT_Position.bflan shifts N_Position_00 up by +14 px so
+    //    Row 1 (L_Heart_00..09) sits at y=[204.8..220.8], Row 2 (L_Heart_10..19)
+    //    sits at y=[218.8..234.8], combined PICA heart batches span both rows
+    //    (drawH=30), and the active heart's 32x32 glowing halo (P_HeartFrameL_00)
+    //    spans [196.9..228.8] on Row 1 or [210.8..242.8] on Row 2. One unified
+    //    affine rule anchored on Row 1's top-left (38.3, 204.8) -> (37, 9) keeps
+    //    Row 1 flush at y=9, Row 2 seamlessly underneath at y=19.4, multi-row
+    //    batches unsplit, and active halos/glints/sparkles pixel-aligned on both
+    //    rows across every HUD scale.
+    {
+        CtrTitleProfile::UpperHudRegion r{};
+        r.SrcLeft = 2.0F; r.SrcTop = 188.0F; r.SrcRight = 198.0F; r.SrcBottom = 244.0F;
+        r.MaxDrawWidth = 196.0F; r.MaxDrawHeight = 44.0F;
+        r.AnchorX = 38.3F; r.AnchorY = 204.8F; r.TargetX = 37.0F; r.TargetY = 9.0F;
         r.Scale = 0.74F; r.WideSide = -1.0F;
-        r.SuppressBelowTop = 205.5F;
+        r.SuppressBelowTop = 222.5F;
+        r.RequireUpperProbeMask = 16U;
         r.LowerHudGraceFrames = 4U;
         r.RequireLowerHudPresent = true;
         r.SuppressDuringWideOverlay = true;
         r.DialogReaction = HudDialogReaction::HideOnAnyDialog;
         p.AddUpperHudRegion(r);
     }
-    // 4. Heart containers row 1 (hearts 1..10, specular glint, and low-health halo).
+    // 5. Heart containers 1-row mode (3..10 hearts, Probe 4 absent: Row 1,
+    //    specular glint, sparkles, and active/low-health halo) -> (37, 9).
     {
         CtrTitleProfile::UpperHudRegion r{};
-        r.SrcLeft = 2.0F; r.SrcTop = 204.0F; r.SrcRight = 198.0F; r.SrcBottom = 241.0F;
+        r.SrcLeft = 2.0F; r.SrcTop = 204.0F; r.SrcRight = 198.0F; r.SrcBottom = 244.0F;
         r.MaxDrawWidth = 196.0F; r.MaxDrawHeight = 38.0F;
         r.AnchorX = 38.3F; r.AnchorY = 218.8F; r.TargetX = 37.0F; r.TargetY = 9.0F;
         r.Scale = 0.74F; r.WideSide = -1.0F;
@@ -320,13 +378,14 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         // 222.5 keeps the dark backing intact across the full pulse cycle while
         // still dropping downward slide-out frames cleanly.
         r.SuppressBelowTop = 222.5F;
+        r.ExcludeUpperProbeMask = 16U;
         r.LowerHudGraceFrames = 4U;
         r.RequireLowerHudPresent = true;
         r.SuppressDuringWideOverlay = true;
         r.DialogReaction = HudDialogReaction::HideOnAnyDialog;
         p.AddUpperHudRegion(r);
     }
-    // 5. Bottom-right context [A] action prompt ("A Open", "A Touch", "A Pick up"):
+    // 6. Bottom-right context [A] action prompt ("A Open", "A Touch", "A Pick up"):
     //    extended SrcBottom + OffscreenSlideMargin + LowerHudGraceFrames keep it
     //    anchored smoothly in the bottom-right corner through dialogue exit.
     {
@@ -342,7 +401,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.DialogReaction = HudDialogReaction::HideOnBottomDialog;
         p.AddUpperHudRegion(r);
     }
-    // 6. Relocate Potion Shop Monster Part counters (left of Rupees, x<=310)
+    // 7. Relocate Potion Shop Monster Part counters (left of Rupees, x<=310)
     //    cleanly underneath Rupees at (384, 63) before the Rupee suppressor so
     //    their rightmost digits (x=270..308) are never swallowed.
     {
@@ -356,9 +415,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.SuppressDuringWideOverlay = false;
         p.AddUpperHudRegion(r);
     }
-    // 7. Suppress duplicate upper-screen rolling Rupees ONLY when the lifted
+    // 8. Suppress duplicate upper-screen rolling Rupees ONLY when the lifted
     //    lower Rupee counter is actually present on screen (so post-Cucco Rush
-    //    and minigame payouts fall through cleanly to rule 8).
+    //    and minigame payouts fall through cleanly to rule 9).
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 270.0F; r.SrcTop = -64.0F; r.SrcRight = 404.0F; r.SrcBottom = 38.0F;
@@ -371,7 +430,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.SuppressDuringWideOverlay = false;
         p.AddUpperHudRegion(r);
     }
-    // 8. Relocate upper-screen Rupees to top-right (384, 9) when the lower HUD
+    // 9. Relocate upper-screen Rupees to top-right (384, 9) when the lower HUD
     //    is absent (e.g. post-Cucco Rush or minigame payout banners).
     {
         CtrTitleProfile::UpperHudRegion r{};
@@ -384,7 +443,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.SuppressDuringWideOverlay = false;
         p.AddUpperHudRegion(r);
     }
-    // 9. Relocate secondary currencies (Play Coins / Lost Maiamais) cleanly
+    // 10. Relocate secondary currencies (Play Coins / Lost Maiamais) cleanly
     //    aligned underneath the lower-HUD Rupee counter when it is on screen.
     {
         CtrTitleProfile::UpperHudRegion r{};
@@ -401,7 +460,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.SuppressDuringWideOverlay = false;
         p.AddUpperHudRegion(r);
     }
-    // 10. Relocate secondary currencies (Play Coins / Lost Maiamais) to
+    // 11. Relocate secondary currencies (Play Coins / Lost Maiamais) to
     //     top-right (384, 9) when lower HUD is hidden.
     {
         CtrTitleProfile::UpperHudRegion r{};
@@ -415,7 +474,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.SuppressDuringWideOverlay = false;
         p.AddUpperHudRegion(r);
     }
-    // 11 & 12. Suppress hearts / stamina once they slide far below the edge.
+    // 12 & 13. Suppress hearts / stamina once they slide far below the edge.
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = 2.0F; r.SrcTop = 200.0F; r.SrcRight = 205.0F; r.SrcBottom = 340.0F;
@@ -435,20 +494,6 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.LowerHudGraceFrames = 4U;
         r.RequireLowerHudPresent = true;
         r.SuppressDuringWideOverlay = true;
-        p.AddUpperHudRegion(r);
-    }
-    // 13. Suppress the buried bottom-left upper-screen dungeon key icons
-    //     (L_Key_00..04, 32x32 textures) now rendered cleanly underneath
-    //     Rupees at top-right by the native Switch HUD overlay.
-    {
-        CtrTitleProfile::UpperHudRegion r{};
-        r.SrcLeft = 24.0F; r.SrcTop = 180.0F; r.SrcRight = 145.0F; r.SrcBottom = 226.0F;
-        r.MinDrawWidth = 26.0F; r.MaxDrawWidth = 38.0F;
-        r.MinDrawHeight = 26.0F; r.MaxDrawHeight = 38.0F;
-        r.RequiredTextureWidth = 32U; r.RequiredTextureHeight = 32U;
-        r.Action = UpperHudAction::Suppress;
-        r.RequireLowerHudPresent = true;
-        r.SuppressDuringWideOverlay = false;
         p.AddUpperHudRegion(r);
     }
     // 14. Relocate top-left dungeon floor banner (Gm_FloorNumberT: B1/1F/2F).
