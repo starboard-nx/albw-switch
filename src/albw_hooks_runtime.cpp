@@ -1,11 +1,13 @@
 #include "albw_hooks_entry.h"
 
+#include "albw_boot_romfs.h"
 #include "albw_runtime_hooks.h"
 #include "albw_text_patches.h"
 #include "albw_texture_cosmetics.h"
 #include "starboard_title_ui_i18n.h"
 
 #include <array>
+#include <cstdio>
 #include <string_view>
 
 namespace StarboardTitle {
@@ -515,6 +517,23 @@ bool AlbwPatchMessageTextOutOfLine(std::span<uint8_t> data) noexcept {
 
 bool AlbwSuppressInputFrameDelayOutOfLine() noexcept {
     return detail::RuntimeState().Engine.SuppressInputFrameDelay();
+}
+
+void BuildAlbwBootVirtualRomFs(
+    const StarboardCtr::TitleRomFsReader& reader,
+    std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles) {
+    const auto preloadStats = BuildAlbwBootVirtualRomFsFiles(reader, outFiles);
+    std::fprintf(
+        stderr,
+        "ALBW_BOOT_ROMFS files=%zu bytes=%llu (%.2f MiB) budget=%llu (%.0f MiB) "
+        "skipped_budget=%zu failed=%zu\n",
+        preloadStats.FilesLoaded,
+        static_cast<unsigned long long>(preloadStats.BytesLoaded),
+        static_cast<double>(preloadStats.BytesLoaded) / (1024.0 * 1024.0),
+        static_cast<unsigned long long>(preloadStats.BudgetBytes),
+        static_cast<double>(preloadStats.BudgetBytes) / (1024.0 * 1024.0),
+        preloadStats.FilesSkippedBudget,
+        preloadStats.FilesFailedRead);
 }
 
 } // namespace StarboardTitle

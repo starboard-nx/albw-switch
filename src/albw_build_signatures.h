@@ -109,6 +109,34 @@ struct AlbwBuildInfo {
     // PlayerAction 178-entry descriptor table in .data (16-byte stride,
     // +0x04 flags bit 0x100 = native silent invulnerability, all 5 regions).
     uint32_t ActionTableAddr = 0U;
+
+    // sead::SafeString / SarcArchive / Map submesh-scanner native acceleration
+    // (verified across EU/NA/KR/TW; 0 on unverified builds so they fail closed).
+    uint32_t SafeStringBaseVtable = 0U;
+    uint32_t SafeStringBaseAssureSlot = 0U;
+    uint32_t SafeStringBaseAssurePc = 0U;
+    uint32_t BufferedSafeStringAssurePc = 0U;
+    uint32_t SafeStringRfindIndexPc = 0U;
+    uint32_t SafeStringIncludePc = 0U;
+    uint32_t SafeStringFindIndexPc = 0U;
+    uint32_t SafeStringIsEqualPc = 0U;
+    uint32_t SafeStringComparenPc = 0U;
+    uint32_t SarcConvertPathSlotA = 0U;
+    uint32_t SarcConvertPathSlotB = 0U;
+    uint32_t SarcConvertPathPc = 0U;
+    uint32_t SlitScannerPc = 0U;
+    uint32_t BeforeAfterScannerPc = 0U;
+    uint32_t BeforeAfterBeforeObj = 0U;
+    uint32_t BeforeAfterAfterObj = 0U;
+    uint32_t AreaTableScannerPc = 0U;
+    uint32_t AreaTableAddr = 0U;
+    uint32_t MapFieldIncludeBlxPc = 0U;
+    uint32_t MapFixedOnCreatePc = 0U;
+    std::array<uint32_t, 4> MapFixedOnCreateSlots{};
+    uint32_t RfindCallerVirtualSlot = 0U;
+    uint32_t RfindCallerVirtualPc = 0U;
+    std::array<uint32_t, 7> MapFactorySlots{};
+    std::array<uint32_t, 7> MapFactoryOrigPcs{};
 };
 
 inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
@@ -173,6 +201,31 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x006EF67CU, // CullMgr vtable
         0x0044B23CU, // FieldMap::calc (vtable[3])
         0x007111A8U, // PlayerAction descriptor table (178 entries, .data)
+        0x006F5988U, // sead::SafeStringBase<char> vtable
+        0x006F5990U, // sead::SafeStringBase<char>::vtable[2] (assureTerminationImpl)
+        0x006916C4U, // SafeStringBase<char>::assureTerminationImpl (bx lr)
+        0x00691BA8U, // BufferedSafeStringBase<char>::assureTerminationImpl
+        0x00691540U, // SafeStringBase<char>::rfindIndex
+        0x006916C8U, // SafeStringBase<char>::include
+        0x006919B0U, // SafeStringBase<char>::findIndex
+        0x0069185CU, // SafeStringBase<char>::isEqual
+        0x006918E4U, // SafeStringBase<char>::comparen
+        0x006D6908U, // SarcArchive::convertPathToEntryID vtable slot A
+        0x006F673CU, // SarcArchive::convertPathToEntryID vtable slot B
+        0x004935C4U, // SarcArchive::convertPathToEntryID
+        0x004D188CU, // slit_on/slit_off submesh visibility scanner
+        0x001340A4U, // before/after submesh visibility scanner
+        0x0070C890U, // static SafeString("before")
+        0x0070C898U, // static SafeString("after")
+        0x001B975CU, // area-name table substring scanner
+        0x0070C4B0U, // area-name table header (count, basePtr)
+        0x004D20B4U, // MapField inlined SafeString::include blx r1
+        0x004D2D48U, // MapFixed::onCreate
+        {{0x006D3D7CU, 0x006D3E34U, 0x006DBCA8U, 0x006EC0B0U}},
+        0x006DF784U, // rfindIndex virtual caller vtable slot
+        0x0030CC5CU, // rfindIndex virtual caller
+        {{0x007669CCU, 0x00766D34U, 0x00766764U, 0x007676D4U, 0x00768564U, 0x0076793CU, 0x00767E0CU}},
+        {{0x0060A720U, 0x0060A74CU, 0x0060299CU, 0x006069BCU, 0x006069E8U, 0x00604B58U, 0x00604BB8U}},
     },
     // North America v0 (CTR-P-BZLE, 00040000000EC300)
     {
@@ -235,6 +288,31 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x006EF67CU, // CullMgr vtable
         0x0044B264U, // FieldMap::calc (vtable[3])
         0x007111A8U, // PlayerAction descriptor table (178 entries, .data)
+        0x006F5988U, // sead::SafeStringBase<char> vtable
+        0x006F5990U, // sead::SafeStringBase<char>::vtable[2] (assureTerminationImpl)
+        0x006916ECU, // SafeStringBase<char>::assureTerminationImpl (bx lr)
+        0x00691BD0U, // BufferedSafeStringBase<char>::assureTerminationImpl
+        0x00691568U, // SafeStringBase<char>::rfindIndex
+        0x006916F0U, // SafeStringBase<char>::include
+        0x006919D8U, // SafeStringBase<char>::findIndex
+        0x00691884U, // SafeStringBase<char>::isEqual
+        0x0069190CU, // SafeStringBase<char>::comparen
+        0x006D6908U, // SarcArchive::convertPathToEntryID vtable slot A
+        0x006F673CU, // SarcArchive::convertPathToEntryID vtable slot B
+        0x004935ECU, // SarcArchive::convertPathToEntryID
+        0x004D18B4U, // slit_on/slit_off submesh visibility scanner
+        0x001340A4U, // before/after submesh visibility scanner
+        0x0070C890U, // static SafeString("before")
+        0x0070C898U, // static SafeString("after")
+        0x001B975CU, // area-name table substring scanner
+        0x0070C4B0U, // area-name table header (count, basePtr)
+        0x004D20DCU, // MapField inlined SafeString::include blx r1
+        0x004D2D70U, // MapFixed::onCreate
+        {{0x006D3D7CU, 0x006D3E34U, 0x006DBCA8U, 0x006EC0B0U}},
+        0x006DF784U, // rfindIndex virtual caller vtable slot
+        0x0030CC80U, // rfindIndex virtual caller
+        {{0x007669CCU, 0x00766D34U, 0x00766764U, 0x007676D4U, 0x00768564U, 0x0076793CU, 0x00767E0CU}},
+        {{0x0060A748U, 0x0060A774U, 0x006029C4U, 0x006069E4U, 0x00606A10U, 0x00604B80U, 0x00604BE0U}},
     },
     // Japan v0 (CTR-P-BZLJ, 00040000000EC200)
     {
@@ -297,6 +375,8 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x006F16E0U, // CullMgr vtable
         0x0044C814U, // FieldMap::calc (vtable[3])
         0x007131B0U, // PlayerAction descriptor table (178 entries, .data)
+        0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
+        {}, 0U, 0U, {}, {},
     },
     // Korea v0 (CTR-P-BZLK, 0004000000115800)
     {
@@ -359,6 +439,31 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x006EF67CU, // CullMgr vtable
         0x00000000U, // FieldMap::calc (resolved dynamically from FieldMapVtable+0x0C)
         0x007111A8U, // PlayerAction descriptor table (178 entries, .data)
+        0x006F5988U, // sead::SafeStringBase<char> vtable
+        0x006F5990U, // sead::SafeStringBase<char>::vtable[2] (assureTerminationImpl)
+        0x00691B48U, // SafeStringBase<char>::assureTerminationImpl (bx lr)
+        0x0069202CU, // BufferedSafeStringBase<char>::assureTerminationImpl
+        0x006919C4U, // SafeStringBase<char>::rfindIndex
+        0x00691B4CU, // SafeStringBase<char>::include
+        0x00691E34U, // SafeStringBase<char>::findIndex
+        0x00691CE0U, // SafeStringBase<char>::isEqual
+        0x00691D68U, // SafeStringBase<char>::comparen
+        0x006D6908U, // SarcArchive::convertPathToEntryID vtable slot A
+        0x006F673CU, // SarcArchive::convertPathToEntryID vtable slot B
+        0x004938F4U, // SarcArchive::convertPathToEntryID
+        0x004D1C40U, // slit_on/slit_off submesh visibility scanner
+        0x001340CCU, // before/after submesh visibility scanner
+        0x0070C890U, // static SafeString("before")
+        0x0070C898U, // static SafeString("after")
+        0x001B998CU, // area-name table substring scanner
+        0x0070C4B0U, // area-name table header (count, basePtr)
+        0x004D2468U, // MapField inlined SafeString::include blx r1
+        0x004D3110U, // MapFixed::onCreate
+        {{0x006D3D7CU, 0x006D3E34U, 0x006DBCA8U, 0x006EC0B0U}},
+        0x006DF784U, // rfindIndex virtual caller vtable slot
+        0x0030CEE4U, // rfindIndex virtual caller
+        {{0x007669FCU, 0x00766D64U, 0x00766794U, 0x00767704U, 0x00768594U, 0x0076796CU, 0x00767E3CU}},
+        {{0x0060ABA4U, 0x0060ABD0U, 0x00602DF0U, 0x00606E40U, 0x00606E6CU, 0x00604FACU, 0x0060500CU}},
     },
     // Taiwan v0 (CTR-P-BZLZ, 0004000000115700)
     {
@@ -421,6 +526,31 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x006EF67CU, // CullMgr vtable
         0x00000000U, // FieldMap::calc (resolved dynamically from FieldMapVtable+0x0C)
         0x007111A8U, // PlayerAction descriptor table (178 entries, .data)
+        0x006F5988U, // sead::SafeStringBase<char> vtable
+        0x006F5990U, // sead::SafeStringBase<char>::vtable[2] (assureTerminationImpl)
+        0x00691970U, // SafeStringBase<char>::assureTerminationImpl (bx lr)
+        0x00691E54U, // BufferedSafeStringBase<char>::assureTerminationImpl
+        0x006917ECU, // SafeStringBase<char>::rfindIndex
+        0x00691974U, // SafeStringBase<char>::include
+        0x00691C5CU, // SafeStringBase<char>::findIndex
+        0x00691B08U, // SafeStringBase<char>::isEqual
+        0x00691B90U, // SafeStringBase<char>::comparen
+        0x006D6908U, // SarcArchive::convertPathToEntryID vtable slot A
+        0x006F673CU, // SarcArchive::convertPathToEntryID vtable slot B
+        0x0049371CU, // SarcArchive::convertPathToEntryID
+        0x004D1A68U, // slit_on/slit_off submesh visibility scanner
+        0x001340CCU, // before/after submesh visibility scanner
+        0x0070C890U, // static SafeString("before")
+        0x0070C898U, // static SafeString("after")
+        0x001B9794U, // area-name table substring scanner
+        0x0070C4B0U, // area-name table header (count, basePtr)
+        0x004D2290U, // MapField inlined SafeString::include blx r1
+        0x004D2F38U, // MapFixed::onCreate
+        {{0x006D3D7CU, 0x006D3E34U, 0x006DBCA8U, 0x006EC0B0U}},
+        0x006DF784U, // rfindIndex virtual caller vtable slot
+        0x0030CDA8U, // rfindIndex virtual caller
+        {{0x007669FCU, 0x00766D64U, 0x00766794U, 0x00767704U, 0x00768594U, 0x0076796CU, 0x00767E3CU}},
+        {{0x0060A9CCU, 0x0060A9F8U, 0x00602C18U, 0x00606C68U, 0x00606C94U, 0x00604DD4U, 0x00604E34U}},
     },
 }};
 

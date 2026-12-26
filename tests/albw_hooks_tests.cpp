@@ -1,6 +1,8 @@
+#include "albw_boot_romfs.h"
 #include "albw_hooks_entry.h"
 #include "albw_overworld_lod.h"
 #include "albw_runtime_hooks.h"
+#include "albw_safestring_accel.h"
 #include "albw_text_patches.h"
 #include "albw_texture_cosmetics.h"
 #include "albw_title_hooks.h"
@@ -9168,13 +9170,13 @@ int main() {
             }
         }
 
-        // Verify pure vanilla-weight SZS default + legacy savestate rescue registration.
+        // Verify RAM-tiered unmodified RomFS boot preloader + legacy savestate rescue registration.
         {
             RegisterTitleHooks();
             const auto& titleHooks = StarboardCtr::GetTitleHooks();
-            Require(titleHooks.BuildVirtualRomFsFiles == nullptr &&
+            Require(titleHooks.BuildVirtualRomFsFiles == &BuildAlbwBootVirtualRomFs &&
                         titleHooks.BuildLegacyVirtualRomFsFiles != nullptr,
-                    "Build 9 uses pure vanilla-weight SZS by default while keeping legacy savestate rescue intact");
+                    "ALBW registers unmodified RAM-tiered boot RomFS preloader while keeping legacy savestate rescue intact");
         }
 
         sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset, 0.0F);
@@ -10635,6 +10637,1113 @@ int main() {
         Require(tornReads.load() == 0U && nonMonotonic.load() == 0U &&
                     actionsConsumed.load() == pushed && !stress.HasPendingAction(),
                 "AlbwMenuTransport delivers tear-free monotonic snapshots and lossless SPSC actions under concurrency");
+    }
+
+    // Wave 11a: sead::SafeString / SarcArchive / submesh-scanner native acceleration.
+    {
+        const auto populateSafeStringFingerprints = [](FakeMemory& mem, const AlbwBuildInfo& b) {
+            if (b.SafeStringBaseAssurePc == 0U) {
+                return;
+            }
+            const auto putW = [&](uint32_t addr, uint32_t w) { mem.PutU32(addr, w); };
+            putW(b.SafeStringBaseAssurePc + 0x00U, 0xE12FFF1EU);
+            putW(b.BufferedSafeStringAssurePc + 0x00U, 0xE2800004U);
+            putW(b.BufferedSafeStringAssurePc + 0x04U, 0xE3A01000U);
+            putW(b.BufferedSafeStringAssurePc + 0x08U, 0xE8900005U);
+            putW(b.BufferedSafeStringAssurePc + 0x0CU, 0xE2400001U);
+            putW(b.BufferedSafeStringAssurePc + 0x10U, 0xE7C21000U);
+            putW(b.BufferedSafeStringAssurePc + 0x14U, 0xE12FFF1EU);
+            putW(b.SafeStringRfindIndexPc + 0x00U, 0xE92D47F0U);
+            putW(b.SafeStringRfindIndexPc + 0x04U, 0xE1A04001U);
+            putW(b.SafeStringRfindIndexPc + 0x08U, 0xE24DD008U);
+            putW(b.SafeStringRfindIndexPc + 0x1CU, 0xE12FFF31U);
+            putW(b.SafeStringRfindIndexPc + 0xC8U, 0xE12FFF31U);
+            putW(b.SafeStringIncludePc + 0x00U, 0xE92D4FF0U);
+            putW(b.SafeStringIncludePc + 0x04U, 0xE1A04001U);
+            putW(b.SafeStringIncludePc + 0x08U, 0xE24DD00CU);
+            putW(b.SafeStringIncludePc + 0x1CU, 0xE12FFF31U);
+            putW(b.SafeStringIncludePc + 0xC4U, 0xE12FFF31U);
+            putW(b.SafeStringFindIndexPc + 0x00U, 0xE92D4FF0U);
+            putW(b.SafeStringFindIndexPc + 0x04U, 0xE1A04001U);
+            putW(b.SafeStringFindIndexPc + 0x08U, 0xE24DD00CU);
+            putW(b.SafeStringFindIndexPc + 0x1CU, 0xE12FFF31U);
+            putW(b.SafeStringFindIndexPc + 0xC8U, 0xE12FFF31U);
+            putW(b.SafeStringIsEqualPc + 0x00U, 0xE92D4070U);
+            putW(b.SafeStringIsEqualPc + 0x04U, 0xE1A04000U);
+            putW(b.SafeStringIsEqualPc + 0x08U, 0xE5900000U);
+            putW(b.SafeStringIsEqualPc + 0x18U, 0xE12FFF31U);
+            putW(b.SafeStringIsEqualPc + 0x3CU, 0xE12FFF31U);
+            putW(b.SafeStringComparenPc + 0x00U, 0xE92D41F0U);
+            putW(b.SafeStringComparenPc + 0x04U, 0xE1A05000U);
+            putW(b.SafeStringComparenPc + 0x08U, 0xE1A06001U);
+            putW(b.SafeStringComparenPc + 0x1CU, 0xE12FFF31U);
+            putW(b.SafeStringComparenPc + 0x40U, 0xE12FFF31U);
+            putW(b.SarcConvertPathPc + 0x00U, 0xE92D4FF0U);
+            putW(b.SarcConvertPathPc + 0x04U, 0xE1A04000U);
+            putW(b.SarcConvertPathPc + 0x08U, 0xE1A07001U);
+            putW(b.SarcConvertPathPc + 0x0CU, 0xE24DD00CU);
+            putW(b.SlitScannerPc + 0x00U, 0xE92D4FF1U);
+            putW(b.SlitScannerPc + 0x04U, 0xE24DD010U);
+            putW(b.SlitScannerPc + 0x08U, 0xE3A06000U);
+            putW(b.SlitScannerPc + 0x64U, 0xE12FFF31U);
+            putW(b.SlitScannerPc + 0x1F8U, 0xE59D0010U);
+            putW(b.SlitScannerPc + 0x2ECU, 0xE59D0008U);
+            putW(b.BeforeAfterScannerPc + 0x00U, 0xE92D4FF7U);
+            putW(b.BeforeAfterScannerPc + 0x04U, 0xE24DD018U);
+            putW(b.BeforeAfterScannerPc + 0x08U, 0xE59F5390U);
+            putW(b.BeforeAfterScannerPc + 0xD4U, 0xE12FFF31U);
+            putW(b.BeforeAfterScannerPc + 0x220U, 0xE59D0020U);
+            putW(b.BeforeAfterScannerPc + 0x3D4U, 0xE3760001U);
+            putW(b.AreaTableScannerPc + 0x00U, 0xE92D4FF0U);
+            putW(b.AreaTableScannerPc + 0x04U, 0xE24DD014U);
+            putW(b.AreaTableScannerPc + 0x08U, 0xE1A0A000U);
+            putW(b.AreaTableScannerPc + 0x74U, 0xE12FFF31U);
+            putW(b.AreaTableScannerPc + 0xB4U, 0xE12FFF31U);
+            putW(b.AreaTableScannerPc + 0x118U, 0xE12FFF31U);
+            putW(b.MapFieldIncludeBlxPc - 0x08U, 0xE58D107CU);
+            putW(b.MapFieldIncludeBlxPc - 0x04U, 0xE5981008U);
+            putW(b.MapFieldIncludeBlxPc + 0x00U, 0xE12FFF31U);
+            putW(b.MapFieldIncludeBlxPc + 0x04U, 0xE59D1078U);
+            putW(b.MapFieldIncludeBlxPc + 0xC8U, 0xE3500000U);
+            putW(b.MapFixedOnCreatePc + 0x00U, 0xE92D41F0U);
+            putW(b.MapFixedOnCreatePc + 0x04U, 0xE1A04000U);
+            putW(b.MapFixedOnCreatePc + 0x08U, 0xE1A08001U);
+            putW(b.RfindCallerVirtualPc + 0x00U, 0xE92D41F0U);
+            putW(b.RfindCallerVirtualPc + 0x04U, 0xE24DD068U);
+            putW(b.RfindCallerVirtualPc + 0x08U, 0xE59000F0U);
+            putW(b.MapFactoryOrigPcs[0], 0xE92D4010U);
+            putW(b.MapFactoryOrigPcs[1], 0xE92D41F0U);
+            putW(b.MapFactoryOrigPcs[2], 0xE92D4010U);
+            putW(b.MapFactoryOrigPcs[3], 0xE92D4010U);
+            putW(b.MapFactoryOrigPcs[4], 0xE92D4070U);
+            putW(b.MapFactoryOrigPcs[5], 0xE92D4010U);
+            putW(b.MapFactoryOrigPcs[6], 0xE92D4010U);
+
+            putW(b.SafeStringBaseAssureSlot, b.SafeStringBaseAssurePc);
+            putW(b.SarcConvertPathSlotA, b.SarcConvertPathPc);
+            putW(b.SarcConvertPathSlotB, b.SarcConvertPathPc);
+            for (uint32_t s : b.MapFixedOnCreateSlots) {
+                putW(s, b.MapFixedOnCreatePc);
+            }
+            putW(b.RfindCallerVirtualSlot, b.RfindCallerVirtualPc);
+            for (size_t i = 0U; i < b.MapFactorySlots.size(); ++i) {
+                putW(b.MapFactorySlots[i], b.MapFactoryOrigPcs[i]);
+            }
+        };
+
+        const auto putBytes = [](FakeMemory& mem, uint32_t addr, std::string_view sv,
+                                 bool nullTerminate = true) {
+            for (size_t i = 0U; i < sv.size(); ++i) {
+                mem.PutU8(addr + static_cast<uint32_t>(i), static_cast<uint8_t>(sv[i]));
+            }
+            if (nullTerminate) {
+                mem.PutU8(addr + static_cast<uint32_t>(sv.size()), 0U);
+            }
+        };
+
+        // 1) Multi-region signature verification (EU/NA/KR/TW pass; JP & corrupted fail closed).
+        for (const AlbwBuildInfo& b : kAlbwKnownBuilds) {
+            FakeMemory mem{};
+            for (const auto& sw : b.Words) {
+                mem.PutU32(sw.Address, sw.Value);
+            }
+            populateSafeStringFingerprints(mem, b);
+            AlbwRuntimeHooks hooks{};
+            AlbwRuntimeConfig cfg{};
+            hooks.Update(mem, cfg);
+            const auto st = hooks.GetStats();
+            const auto ss = hooks.GetSafeStringAccelStats();
+            if (b.Region == AlbwBuildRegion::Japan) {
+                Require(st.SignatureMatches && !st.SafeStringAccelVerified && !st.SafeStringAccelPatched &&
+                            ss.ScopeHooksPatched == 0U,
+                        "Japan v0 fails closed on SafeString acceleration with zero patches");
+            } else {
+                Require(st.SignatureMatches && st.SafeStringAccelVerified && st.SafeStringAccelPatched &&
+                            ss.SarcSlotAPatched && ss.SarcSlotBPatched && ss.ScopeHooksPatched == 12U,
+                        "EU/NA/KR/TW verify all SafeString fingerprints and patch 2 SARC + 12 scope hooks");
+                uint32_t slotWord = 0U;
+                Require(mem.Read32(b.SafeStringBaseAssureSlot, &slotWord) &&
+                            slotWord == b.SafeStringBaseAssurePc,
+                        "SafeStringBase<char>::vtable[2] remains unpatched outside map-load scopes");
+            }
+        }
+
+        // Corrupted instruction word fails closed with zero SARC/scope patches.
+        {
+            const AlbwBuildInfo& eu = kAlbwKnownBuilds[0];
+            FakeMemory mem{};
+            for (const auto& sw : eu.Words) {
+                mem.PutU32(sw.Address, sw.Value);
+            }
+            populateSafeStringFingerprints(mem, eu);
+            mem.PutU32(eu.SlitScannerPc + 0x64U, 0xE320F000U); // corrupt blx r1 -> nop
+            AlbwRuntimeHooks hooks{};
+            AlbwRuntimeConfig cfg{};
+            hooks.Update(mem, cfg);
+            uint32_t sarcA = 0U;
+            Require(!hooks.GetStats().SafeStringAccelVerified && !hooks.GetStats().SafeStringAccelPatched &&
+                        mem.Read32(eu.SarcConvertPathSlotA, &sarcA) && sarcA == eu.SarcConvertPathPc,
+                    "Single corrupted SafeString fingerprint word fails closed with zero writes");
+        }
+
+        // Uninitialized .bss factory slots (0x00000000 during early boot) are skipped until populated.
+        {
+            const AlbwBuildInfo& eu = kAlbwKnownBuilds[0];
+            FakeMemory mem{};
+            for (const auto& sw : eu.Words) {
+                mem.PutU32(sw.Address, sw.Value);
+            }
+            populateSafeStringFingerprints(mem, eu);
+            for (uint32_t s : eu.MapFactorySlots) {
+                mem.PutU32(s, 0U);
+            }
+            AlbwRuntimeHooks hooks{};
+            AlbwRuntimeConfig cfg{};
+            hooks.Update(mem, cfg);
+            Require(hooks.GetSafeStringAccelStats().ScopeHooksPatched == 5U,
+                    "Uninitialized 0x0 .bss factory slots are skipped before static constructors run");
+            for (size_t i = 0U; i < eu.MapFactorySlots.size(); ++i) {
+                mem.PutU32(eu.MapFactorySlots[i], eu.MapFactoryOrigPcs[i]);
+            }
+            hooks.Update(mem, cfg);
+            Require(hooks.GetSafeStringAccelStats().ScopeHooksPatched == 12U,
+                    "Populated .bss factory slots patch automatically on next frame Update");
+        }
+
+        // 2) Full functional tests on EU build.
+        {
+            const AlbwBuildInfo& eu = kAlbwKnownBuilds[0];
+            FakeMemory mem{};
+            for (const auto& sw : eu.Words) {
+                mem.PutU32(sw.Address, sw.Value);
+            }
+            populateSafeStringFingerprints(mem, eu);
+
+            // Set up 4 vtables: SafeStringBase, BufferedSafeStringBase, custom bx-lr subclass,
+            // and an unknown overriding subclass (non-bx lr).
+            constexpr uint32_t kBufVtable = 0x006F59C0U;
+            constexpr uint32_t kCustomBxLrVtable = 0x006F5A00U;
+            constexpr uint32_t kCustomBxLrCode = 0x00150000U;
+            constexpr uint32_t kOverrideVtable = 0x006F5A40U;
+            constexpr uint32_t kOverrideCode = 0x00150020U;
+            mem.PutU32(kBufVtable + 8U, eu.BufferedSafeStringAssurePc);
+            mem.PutU32(kCustomBxLrVtable + 8U, kCustomBxLrCode);
+            mem.PutU32(kCustomBxLrCode, 0xE12FFF1EU);
+            mem.PutU32(kOverrideVtable + 8U, kOverrideCode);
+            mem.PutU32(kOverrideCode, 0xE92D4010U); // push {r4, lr} != bx lr
+
+            AlbwRuntimeHooks hooks{};
+            AlbwRuntimeConfig cfg{};
+            hooks.Update(mem, cfg);
+
+            // 2a) Nested & out-of-order scope entry/exit + NoteStateRestored reconciliation.
+            {
+                FakeState s0{};
+                s0.r[14] = 0x004C4A50U;
+                uint32_t next = 0U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc, s0, mem, &next) &&
+                            next == eu.MapFactoryOrigPcs[0] &&
+                            s0.r[14] == AlbwSafeStringAccelerator::kScopeExitBasePc &&
+                            hooks.SafeStringActiveScopeCount() == 1U,
+                        "Scope entry 0 redirects lr to unique exit slot 0 and branches to factory");
+                uint32_t slotWord = 0U;
+                Require(mem.Read32(eu.SafeStringBaseAssureSlot, &slotWord) &&
+                            slotWord == AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                        "SafeStringBase::vtable[2] patched to accelerator inside active scope");
+
+                FakeState s1{};
+                s1.r[14] = 0x004D2F00U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc + 7U * 4U,
+                                          s1, mem, &next) &&
+                            next == eu.MapFixedOnCreatePc &&
+                            s1.r[14] == AlbwSafeStringAccelerator::kScopeExitBasePc + 4U &&
+                            hooks.SafeStringActiveScopeCount() == 2U,
+                        "Nested scope entry allocates distinct slot 1");
+
+                // Out-of-order exit: slot 0 exits before slot 1.
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc, s0, mem, &next) &&
+                            next == 0x004C4A50U && hooks.SafeStringActiveScopeCount() == 1U,
+                        "Out-of-order exit of slot 0 returns to exact origLr while keeping count=1");
+                Require(mem.Read32(eu.SafeStringBaseAssureSlot, &slotWord) &&
+                            slotWord == AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                        "SafeStringBase::vtable[2] stays patched while nested scope 1 is still active");
+
+                // Exit slot 1 -> restores native bx lr.
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc + 4U,
+                                          s1, mem, &next) &&
+                            next == 0x004D2F00U && hooks.SafeStringActiveScopeCount() == 0U &&
+                            mem.Read32(eu.SafeStringBaseAssureSlot, &slotWord) &&
+                            slotWord == eu.SafeStringBaseAssurePc,
+                        "Final scope exit restores SafeStringBase::vtable[2] to native bx lr");
+
+                // Stale mid-scope savestate restore reconciliation.
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc + 8U * 4U,
+                                          s0, mem, &next) &&
+                            next == eu.RfindCallerVirtualPc &&
+                            mem.Read32(eu.SafeStringBaseAssureSlot, &slotWord) &&
+                            slotWord == AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                        "RfindCallerVirtual scope entry activates SafeStringBase hook");
+                hooks.NoteStateRestored();
+                hooks.Update(mem, cfg);
+                Require(hooks.SafeStringActiveScopeCount() == 0U &&
+                            mem.Read32(eu.SafeStringBaseAssureSlot, &slotWord) &&
+                            slotWord == eu.SafeStringBaseAssurePc,
+                        "NoteStateRestored + Update reconciles stale patched SafeStringBase::vtable[2]");
+            }
+
+            // Enter a scope for SafeString acceleration calls below.
+            FakeState scopeSt{};
+            scopeSt.r[14] = 0x004C4A50U;
+            uint32_t scopeNext = 0U;
+            Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc,
+                                      scopeSt, mem, &scopeNext),
+                    "Enter scope for SafeString unit tests");
+
+            // Unrecognized caller lr passes through as exact `bx lr`.
+            {
+                FakeState st{};
+                st.r[14] = 0x00234568U;
+                uint32_t next = 0U;
+                const uint64_t before = hooks.GetSafeStringAccelStats().AssurePassthroughs;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                          st, mem, &next) &&
+                            next == 0x00234568U &&
+                            hooks.GetSafeStringAccelStats().AssurePassthroughs == before + 1U,
+                        "Unrecognized caller lr executes exact bx lr passthrough");
+            }
+
+            // Helper to allocate a SafeString / BufferedSafeString object in fake heap.
+            uint32_t heapCursor = 0x09000000U;
+            const auto makeSafeStr = [&](uint32_t vtable, std::string_view sv,
+                                         uint32_t bufSize = 0U) -> uint32_t {
+                const uint32_t strAddr = heapCursor;
+                heapCursor += 0x100U;
+                putBytes(mem, strAddr, sv, true);
+                if (bufSize > sv.size() + 1U) {
+                    mem.PutU8(strAddr + bufSize - 1U, 0x5AU); // sentinel for BufferedSafeString NUL write
+                }
+                const uint32_t objAddr = heapCursor;
+                heapCursor += 0x20U;
+                mem.PutU32(objAddr + 0U, vtable);
+                mem.PutU32(objAddr + 4U, strAddr);
+                if (bufSize != 0U) {
+                    mem.PutU32(objAddr + 8U, bufSize);
+                }
+                return objAddr;
+            };
+
+            const auto pushCalleeRegs = [&](uint32_t sp, uint32_t localBytes,
+                                            uint32_t firstReg, uint32_t lastReg, uint32_t retPc) {
+                const uint32_t base = sp + localBytes;
+                uint32_t idx = 0U;
+                for (uint32_t r = firstReg; r <= lastReg; ++r, ++idx) {
+                    mem.PutU32(base + idx * 4U, 0xA0000000U + r);
+                }
+                mem.PutU32(base + idx * 4U, retPc);
+            };
+            const auto checkRestoredRegs = [&](const FakeState& st, uint32_t origSp,
+                                               uint32_t localBytes, uint32_t firstReg,
+                                               uint32_t lastReg, uint32_t retPc, uint32_t next) {
+                const uint32_t count = (lastReg - firstReg) + 1U;
+                if (next != retPc || st.r[15] != retPc ||
+                    st.r[13] != origSp + localBytes + (count + 1U) * 4U) {
+                    return false;
+                }
+                for (uint32_t r = firstReg; r <= lastReg; ++r) {
+                    if (st.r[r] != 0xA0000000U + r) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+
+            // 2b) SafeString::rfindIndex / findIndex / include (outer + inner blx, edge cases,
+            //     embedded NUL, BufferedSafeString NUL termination, custom bx lr, override fallback).
+            {
+                const uint32_t sAbAbAb = makeSafeStr(eu.SafeStringBaseVtable, "ab_ab_ab");
+                const uint32_t sAb = makeSafeStr(eu.SafeStringBaseVtable, "ab");
+                const uint32_t sEmpty = makeSafeStr(eu.SafeStringBaseVtable, "");
+                const uint32_t sMiss = makeSafeStr(eu.SafeStringBaseVtable, "zz");
+                const uint32_t sLast = makeSafeStr(eu.SafeStringBaseVtable, "abcx");
+                const uint32_t sX = makeSafeStr(kCustomBxLrVtable, "x");
+                const uint32_t sEmbed = makeSafeStr(eu.SafeStringBaseVtable, std::string_view("foo\0bar", 7));
+                const uint32_t sBar = makeSafeStr(eu.SafeStringBaseVtable, "bar");
+                const uint32_t sBufHay = makeSafeStr(kBufVtable, "FieldLight16_Kakariko", 32U);
+                const uint32_t sKaka = makeSafeStr(eu.SafeStringBaseVtable, "Kakariko");
+                const uint32_t sOverride = makeSafeStr(kOverrideVtable, "ab");
+
+                const auto runRfind = [&](uint32_t hay, uint32_t ndl, bool inner = false,
+                                          int32_t r5 = 0, int32_t r9 = 0) -> int32_t {
+                    FakeState st{};
+                    constexpr uint32_t kSp = 0x08500000U;
+                    constexpr uint32_t kRet = 0x0030CCF0U;
+                    st.r[13] = kSp;
+                    st.r[14] = eu.SafeStringRfindIndexPc + (inner ? 0xCCU : 0x20U);
+                    st.r[10] = hay;
+                    st.r[4] = ndl;
+                    st.r[5] = static_cast<uint32_t>(r5);
+                    st.r[9] = static_cast<uint32_t>(r9);
+                    pushCalleeRegs(kSp, 8U, 4U, 10U, kRet);
+                    uint32_t next = 0U;
+                    Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                              st, mem, &next) &&
+                                checkRestoredRegs(st, kSp, 8U, 4U, 10U, kRet, next),
+                            "rfindIndex restores r4..r10, sp, and returns to caller");
+                    return static_cast<int32_t>(st.r[0]);
+                };
+
+                Require(runRfind(sAbAbAb, sAb) == 6 && runRfind(sAbAbAb, sEmpty) == 8 &&
+                            runRfind(sEmpty, sEmpty) == 0 && runRfind(sEmpty, sAb) == -1 &&
+                            runRfind(sAbAbAb, sMiss) == -1 && runRfind(sLast, sX) == 3 &&
+                            runRfind(sEmbed, sBar) == -1 &&
+                            runRfind(sAbAbAb, sAb, true, 5, 2) == 3,
+                        "rfindIndex matches guest bit-for-bit across empty/last/repeat/embedded-NUL/inner");
+
+                // BufferedSafeString trailing NUL write verified.
+                uint32_t bufStrPtr = 0U;
+                uint8_t tailByte = 0xFFU;
+                Require(mem.Read32(sBufHay + 4U, &bufStrPtr) &&
+                            mem.Read8(bufStrPtr + 31U, &tailByte) && tailByte == 0x5AU,
+                        "BufferedSafeString tail byte starts at 0x5A sentinel");
+                Require(runRfind(sBufHay, sKaka) == 13 &&
+                            mem.Read8(bufStrPtr + 31U, &tailByte) && tailByte == 0x00U,
+                        "BufferedSafeStringBase::assureTerminationImpl writes NUL at mStringTop+mBufferSize-1");
+
+                // Unknown overriding vtable falls back cleanly to guest without touching sp/regs.
+                {
+                    FakeState st{};
+                    constexpr uint32_t kSp = 0x08500000U;
+                    st.r[13] = kSp;
+                    st.r[14] = eu.SafeStringRfindIndexPc + 0x20U;
+                    st.r[10] = sAbAbAb;
+                    st.r[4] = sOverride;
+                    uint32_t next = 0U;
+                    const uint64_t fbBefore = hooks.GetSafeStringAccelStats().OverrideFallbacks;
+                    Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                              st, mem, &next) &&
+                                next == st.r[14] && st.r[13] == kSp &&
+                                hooks.GetSafeStringAccelStats().OverrideFallbacks == fbBefore + 1U,
+                            "Unknown overriding assureTerminationImpl vtable falls back cleanly to guest");
+                }
+
+                // findIndex & include (outer + inner).
+                const auto runFindOrInc = [&](uint32_t hay, uint32_t ndl, bool isFind,
+                                              bool inner = false, int32_t r5 = 0, int32_t r11 = 0,
+                                              int32_t r9 = 0) -> int32_t {
+                    FakeState st{};
+                    constexpr uint32_t kSp = 0x08500100U;
+                    constexpr uint32_t kRet = 0x004D2100U;
+                    st.r[13] = kSp;
+                    st.r[14] = isFind ? (eu.SafeStringFindIndexPc + (inner ? 0xCCU : 0x20U))
+                                      : (eu.SafeStringIncludePc + (inner ? 0xC8U : 0x20U));
+                    st.r[10] = hay;
+                    st.r[4] = ndl;
+                    st.r[5] = static_cast<uint32_t>(r5);
+                    st.r[11] = static_cast<uint32_t>(r11);
+                    st.r[9] = static_cast<uint32_t>(r9);
+                    pushCalleeRegs(kSp, 12U, 4U, 11U, kRet);
+                    uint32_t next = 0U;
+                    Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                              st, mem, &next) &&
+                                checkRestoredRegs(st, kSp, 12U, 4U, 11U, kRet, next),
+                            "findIndex/include restores r4..r11, sp, and returns to caller");
+                    return static_cast<int32_t>(st.r[0]);
+                };
+
+                Require(runFindOrInc(sAbAbAb, sAb, true) == 0 &&
+                            runFindOrInc(sAbAbAb, sEmpty, true) == 0 &&
+                            runFindOrInc(sEmpty, sAb, true) == -1 &&
+                            runFindOrInc(sAbAbAb, sMiss, true) == -1 &&
+                            runFindOrInc(sLast, sX, true) == 3 &&
+                            runFindOrInc(sAbAbAb, sAb, true, true, 1, 6, 2) == 3 &&
+                            runFindOrInc(sAbAbAb, sAb, false) == 1 &&
+                            runFindOrInc(sAbAbAb, sEmpty, false) == 1 &&
+                            runFindOrInc(sAbAbAb, sMiss, false) == 0 &&
+                            runFindOrInc(sAbAbAb, sAb, false, true, 4, 6, 2) == 1,
+                        "findIndex and include match guest across all edge cases (outer + inner)");
+            }
+
+            // 2c) SafeString::isEqual & comparen (signed int8_t ordering, same-ptr shortcut, rhs blx).
+            {
+                const uint32_t sFoo1 = makeSafeStr(eu.SafeStringBaseVtable, std::string_view("foo\0x", 5));
+                const uint32_t sFoo2 = makeSafeStr(kBufVtable, std::string_view("foo\0y", 5), 16U);
+                const uint32_t sAbc = makeSafeStr(eu.SafeStringBaseVtable, "abc");
+                const uint32_t sAbd = makeSafeStr(eu.SafeStringBaseVtable, "abd");
+                const uint32_t sHigh = makeSafeStr(eu.SafeStringBaseVtable, "\x80");
+                const uint32_t sCapA = makeSafeStr(eu.SafeStringBaseVtable, "A");
+
+                const auto runIsEq = [&](uint32_t a, uint32_t b, bool rhsBlx = false) -> uint32_t {
+                    FakeState st{};
+                    constexpr uint32_t kSp = 0x08500200U;
+                    constexpr uint32_t kRet = 0x00493700U;
+                    st.r[13] = kSp;
+                    st.r[14] = eu.SafeStringIsEqualPc + (rhsBlx ? 0x40U : 0x1CU);
+                    st.r[4] = a;
+                    st.r[5] = b;
+                    pushCalleeRegs(kSp, 0U, 4U, 6U, kRet);
+                    uint32_t next = 0U;
+                    Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                              st, mem, &next) &&
+                                checkRestoredRegs(st, kSp, 0U, 4U, 6U, kRet, next),
+                            "isEqual restores r4..r6, sp, and returns to caller");
+                    return st.r[0];
+                };
+                Require(runIsEq(sFoo1, sFoo2) == 1U && runIsEq(sFoo2, sFoo1, true) == 1U &&
+                            runIsEq(sAbc, sAbc) == 1U && runIsEq(sAbc, sAbd) == 0U,
+                        "isEqual handles embedded NUL, BufferedSafeString, same-ptr, and rhs-blx");
+
+                const auto runComparen = [&](uint32_t a, uint32_t b, int32_t n,
+                                             bool rhsBlx = false) -> int32_t {
+                    FakeState st{};
+                    constexpr uint32_t kSp = 0x08500240U;
+                    constexpr uint32_t kRet = 0x00493720U;
+                    st.r[13] = kSp;
+                    st.r[14] = eu.SafeStringComparenPc + (rhsBlx ? 0x44U : 0x20U);
+                    st.r[5] = a;
+                    st.r[6] = b;
+                    st.r[4] = static_cast<uint32_t>(n);
+                    pushCalleeRegs(kSp, 0U, 4U, 8U, kRet);
+                    uint32_t next = 0U;
+                    Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                              st, mem, &next) &&
+                                checkRestoredRegs(st, kSp, 0U, 4U, 8U, kRet, next),
+                            "comparen restores r4..r8, sp, and returns to caller");
+                    return static_cast<int32_t>(st.r[0]);
+                };
+                Require(runComparen(sAbc, sAbd, 2) == 0 && runComparen(sAbc, sAbd, 3) == -1 &&
+                            runComparen(sAbd, sAbc, 3) == 1 && runComparen(sAbc, sAbd, 0) == 0 &&
+                            runComparen(sAbc, sAbd, -5) == 0 &&
+                            runComparen(sHigh, sCapA, 1) == -1 &&
+                            runComparen(sCapA, sHigh, 1, true) == 1,
+                        "comparen matches ARM ldrsb signed ordering and n<=0 clamping");
+            }
+
+            // 2d) SarcArchive::convertPathToEntryID (signed hash, binary search, collisions, nameless, fallback).
+            {
+                constexpr uint32_t kSarc = 0x09100000U;
+                constexpr uint32_t kSfatHdr = 0x09100100U;
+                constexpr uint32_t kEntries = 0x09100200U;
+                constexpr uint32_t kSfnt = 0x09100400U;
+                constexpr uint32_t kDataEnd = 0x09100800U;
+                constexpr uint32_t kKey = 0x65U;
+
+                const auto sarcHash = [](std::string_view sv) -> uint32_t {
+                    uint32_t h = 0U;
+                    for (char c : sv) {
+                        h = h * kKey + static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(c)));
+                    }
+                    return h;
+                };
+
+                // Build 5 sorted entries including a 2-entry hash collision and a nameless entry.
+                const std::string p0 = "a.bch";
+                const std::string p1 = "col_first.bch";
+                const std::string p2 = "col_second.bch";
+                const std::string p3 = "high\x80.bch";
+                const uint32_t h0 = 0x10000000U; // nameless entry (flags==0)
+                const uint32_t h1 = sarcHash(p1);
+                const uint32_t h3 = sarcHash(p3);
+                // Put SFNT strings at 4-byte aligned offsets.
+                putBytes(mem, kSfnt + 0x00U, p0);
+                putBytes(mem, kSfnt + 0x10U, p1);
+                putBytes(mem, kSfnt + 0x20U, p2);
+                putBytes(mem, kSfnt + 0x30U, p3);
+
+                struct EntrySpec {
+                    uint32_t Hash;
+                    uint32_t Flags;
+                };
+                std::vector<EntrySpec> table{
+                    {h0, 0U},
+                    {sarcHash(p0), (1U << 24U) | (0x00U >> 2U)},
+                    {h1, (1U << 24U) | (0x10U >> 2U)},
+                    {h1, (2U << 24U) | (0x20U >> 2U)}, // simulated hash collision with p1
+                    {h3, (1U << 24U) | (0x30U >> 2U)},
+                };
+                std::stable_sort(table.begin(), table.end(),
+                                 [](const EntrySpec& a, const EntrySpec& b) { return a.Hash < b.Hash; });
+
+                int32_t idxP0 = -1, idxP1 = -1, idxP2 = -1, idxP3 = -1;
+                for (size_t i = 0U; i < table.size(); ++i) {
+                    const uint32_t ea = kEntries + static_cast<uint32_t>(i) * 16U;
+                    mem.PutU32(ea + 0U, table[i].Hash);
+                    mem.PutU32(ea + 4U, table[i].Flags);
+                    if (table[i].Flags == ((1U << 24U) | (0x00U >> 2U))) idxP0 = static_cast<int32_t>(i);
+                    if (table[i].Flags == ((1U << 24U) | (0x10U >> 2U))) idxP1 = static_cast<int32_t>(i);
+                    if (table[i].Flags == ((2U << 24U) | (0x20U >> 2U))) idxP2 = static_cast<int32_t>(i);
+                    if (table[i].Flags == ((1U << 24U) | (0x30U >> 2U))) idxP3 = static_cast<int32_t>(i);
+                }
+                mem.PutU32(kSfatHdr + 0x08U, kKey);
+                mem.PutU32(kSarc + 0x2CU, kSfatHdr);
+                mem.PutU32(kSarc + 0x30U, kSfnt);
+                mem.PutU32(kSarc + 0x34U, static_cast<uint32_t>(table.size()));
+                mem.PutU32(kSarc + 0x38U, kEntries);
+                mem.PutU32(kSarc + 0x3CU, kDataEnd);
+
+                const auto runSarc = [&](uint32_t pathObj) -> int32_t {
+                    FakeState st{};
+                    st.r[0] = kSarc;
+                    st.r[1] = pathObj;
+                    st.r[14] = 0x00499990U;
+                    uint32_t next = 0U;
+                    Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSarcConvertPathHookPc,
+                                              st, mem, &next) &&
+                                next == 0x00499990U,
+                            "SarcArchive::convertPathToEntryID returns cleanly to lr");
+                    return static_cast<int32_t>(st.r[0]);
+                };
+
+                Require(runSarc(makeSafeStr(eu.SafeStringBaseVtable, p0)) == idxP0 &&
+                            runSarc(makeSafeStr(eu.SafeStringBaseVtable, p1)) == idxP1 &&
+                            runSarc(makeSafeStr(kBufVtable, p3, 24U)) == idxP3 &&
+                            runSarc(makeSafeStr(eu.SafeStringBaseVtable, "missing.bch")) == -1,
+                        "SarcArchive::convertPathToEntryID handles binary search, collisions, signed bytes, and misses");
+
+                // Hash matches p1/p2 bucket, verify 2nd colliding entry found when SFNT strings differ.
+                // (Rewrite p2's string to match p1's hash via p1 != p2 test: override p1's name at 0x10
+                //  so only entry at idxP2 matches p1.)
+                putBytes(mem, kSfnt + 0x10U, "other_same_hash");
+                putBytes(mem, kSfnt + 0x20U, p1);
+                Require(runSarc(makeSafeStr(eu.SafeStringBaseVtable, p1)) == idxP2,
+                        "SarcArchive::convertPathToEntryID walks collision chain to 2nd entry");
+
+                // Unknown overriding vtable on path falls back to guest SarcConvertPathPc.
+                {
+                    FakeState st{};
+                    st.r[0] = kSarc;
+                    st.r[1] = makeSafeStr(kOverrideVtable, p0);
+                    st.r[14] = 0x00499990U;
+                    uint32_t next = 0U;
+                    const uint64_t fbBefore = hooks.GetSafeStringAccelStats().SarcConvertPathFallbacks;
+                    Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSarcConvertPathHookPc,
+                                              st, mem, &next) &&
+                                next == eu.SarcConvertPathPc &&
+                                hooks.GetSafeStringAccelStats().SarcConvertPathFallbacks == fbBefore + 1U,
+                            "SarcArchive falls back cleanly to guest on unknown SafeString override");
+                }
+            }
+
+            // 2e) SlitScanner, BeforeAfterScanner, AreaTableScanner, and MapFieldInclude.
+            {
+                // Build a 400-submesh mock nw::gfx::Model (mirroring Kakariko Village!).
+                constexpr uint32_t kModel = 0x09200000U;
+                constexpr uint32_t kSubArr = 0x09201000U;
+                constexpr uint32_t kResWrap = 0x09202000U;
+                constexpr uint32_t kResModel = 0x09202100U;
+                constexpr uint32_t kNameTbl = 0x09203000U;
+                constexpr uint32_t kCount = 400U;
+                mem.PutU32(kModel + 0x5CU, kCount);
+                mem.PutU32(kModel + 0x64U, kSubArr);
+                mem.PutU32(kModel + 0x50U, kResWrap);
+                mem.PutU32(kResWrap + 0x08U, kResModel);
+                mem.PutU16(kResModel + 0x88U, static_cast<uint16_t>(kCount));
+                mem.PutU32(kResModel + 0x8CU, kNameTbl);
+
+                uint32_t subCursor = 0x09210000U;
+                uint32_t strCursor = 0x09240000U;
+                uint32_t name0Ptr = 0U;
+                uint32_t name121Ptr = 0U;
+                uint32_t name281Ptr = 0U;
+                for (uint32_t i = 0U; i < kCount; ++i) {
+                    const uint32_t sub = subCursor;
+                    subCursor += 0xA0U;
+                    const uint32_t obj = subCursor;
+                    subCursor += 0x10U;
+                    mem.PutU32(kSubArr + i * 4U, sub);
+                    mem.PutU32(sub + 0x90U, obj);
+                    mem.PutU16(obj + 0x04U, static_cast<uint16_t>(i));
+
+                    std::string s = "ground_" + std::to_string(i);
+                    if (i == 120U) s = "slit_on_door";
+                    if (i == 280U) s = "slit_off_wall";
+                    if (i == 50U) s = "house_before_0";
+                    if (i == 200U) s = "house_after_1";
+                    const uint32_t spAddr = strCursor;
+                    strCursor += 32U;
+                    putBytes(mem, spAddr, s);
+                    mem.PutU32(kNameTbl + 20U + i * 12U, spAddr);
+                    if (i == 0U) name0Ptr = spAddr;
+                    if (i == 121U) name121Ptr = spAddr;
+                    if (i == 281U) name281Ptr = spAddr;
+                }
+
+                // SlitScanner: 0 -> hits slit_on at 120; 121 -> hits slit_off at 280; 281 -> exits!
+                constexpr uint32_t kSlitSp = 0x08500400U;
+                constexpr uint32_t kSlitRet = 0x004D1C00U;
+                mem.PutU32(kSlitSp + 0x10U, kModel);
+                mem.PutU32(kSlitSp + 0x04U, name0Ptr);
+                pushCalleeRegs(kSlitSp, 20U, 4U, 11U, kSlitRet);
+                FakeState st{};
+                st.r[13] = kSlitSp;
+                st.r[14] = eu.SlitScannerPc + 0x68U;
+                st.r[6] = 0U;
+                st.r[10] = kCount;
+                uint32_t next = 0U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                          st, mem, &next) &&
+                            next == eu.SlitScannerPc + 0x1F8U && st.r[6] == 120U,
+                        "SlitScanner jumps directly to slit_on apply target at submesh 120");
+                mem.PutU32(kSlitSp + 0x04U, name121Ptr);
+                st.r[6] = 121U;
+                st.r[14] = eu.SlitScannerPc + 0x68U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                          st, mem, &next) &&
+                            next == eu.SlitScannerPc + 0x2ECU && st.r[6] == 280U,
+                        "SlitScanner jumps directly to slit_off apply target at submesh 280");
+                mem.PutU32(kSlitSp + 0x04U, name281Ptr);
+                st.r[6] = 281U;
+                st.r[14] = eu.SlitScannerPc + 0x68U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                          st, mem, &next) &&
+                            checkRestoredRegs(st, kSlitSp, 20U, 4U, 11U, kSlitRet, next),
+                        "SlitScanner finishes remaining 119 submeshes and pops frame cleanly");
+
+                // BeforeAfterScanner: 0 -> hits "before" at 50; 51 -> hits "after" at 200; 201 -> exits!
+                const uint32_t beforeStr = strCursor; strCursor += 16U;
+                const uint32_t afterStr = strCursor; strCursor += 16U;
+                putBytes(mem, beforeStr, "before");
+                putBytes(mem, afterStr, "after");
+                mem.PutU32(eu.BeforeAfterBeforeObj + 0U, eu.SafeStringBaseVtable);
+                mem.PutU32(eu.BeforeAfterBeforeObj + 4U, beforeStr);
+                mem.PutU32(eu.BeforeAfterAfterObj + 0U, eu.SafeStringBaseVtable);
+                mem.PutU32(eu.BeforeAfterAfterObj + 4U, afterStr);
+
+                constexpr uint32_t kBaSp = 0x08500500U;
+                constexpr uint32_t kBaRet = 0x00134500U;
+                mem.PutU32(kBaSp + 0x00U, kCount);
+                mem.PutU32(kBaSp + 0x0CU, name0Ptr);
+                mem.PutU32(kBaSp + 0x1CU, kModel);
+                pushCalleeRegs(kBaSp, 36U, 4U, 11U, kBaRet);
+                FakeState ba{};
+                ba.r[13] = kBaSp;
+                ba.r[14] = eu.BeforeAfterScannerPc + 0xD8U;
+                ba.r[11] = 0U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                          ba, mem, &next) &&
+                            next == eu.BeforeAfterScannerPc + 0x220U && ba.r[11] == 50U,
+                        "BeforeAfterScanner jumps directly to before-apply target at submesh 50");
+                uint32_t name51Ptr = 0U;
+                Require(mem.Read32(kNameTbl + 20U + 51U * 12U, &name51Ptr), "read submesh 51 name");
+                mem.PutU32(kBaSp + 0x0CU, name51Ptr);
+                ba.r[11] = 51U;
+                ba.r[14] = eu.BeforeAfterScannerPc + 0xD8U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                          ba, mem, &next) &&
+                            next == eu.BeforeAfterScannerPc + 0x3D4U && ba.r[11] == 200U && ba.r[6] == 0U,
+                        "BeforeAfterScanner jumps directly to after-apply target at submesh 200");
+                uint32_t name201Ptr = 0U;
+                Require(mem.Read32(kNameTbl + 20U + 201U * 12U, &name201Ptr), "read submesh 201 name");
+                mem.PutU32(kBaSp + 0x0CU, name201Ptr);
+                ba.r[11] = 201U;
+                ba.r[14] = eu.BeforeAfterScannerPc + 0xD8U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                          ba, mem, &next) &&
+                            checkRestoredRegs(ba, kBaSp, 36U, 4U, 11U, kBaRet, next),
+                        "BeforeAfterScanner exits cleanly after scanning remaining submeshes");
+
+                // AreaTableScanner: empty entry skipped, matching entry returns exact entryAddr, miss returns 0.
+                constexpr uint32_t kAreaTblBase = 0x09280000U;
+                mem.PutU32(eu.AreaTableAddr + 0U, 3U);
+                mem.PutU32(eu.AreaTableAddr + 4U, kAreaTblBase);
+                const auto putAreaEntry = [&](uint32_t idx, std::string_view sv) {
+                    const uint32_t ea = kAreaTblBase + idx * 24U;
+                    const uint32_t sa = strCursor;
+                    strCursor += 32U;
+                    putBytes(mem, sa, sv);
+                    mem.PutU32(ea + 4U, eu.SafeStringBaseVtable);
+                    mem.PutU32(ea + 8U, sa);
+                };
+                putAreaEntry(0U, "");
+                putAreaEntry(1U, "FieldDark");
+                putAreaEntry(2U, "FieldLight16");
+                const uint32_t inputHit = makeSafeStr(kBufVtable, "Archive/FieldLight16.szs", 48U);
+                const uint32_t inputMiss = makeSafeStr(eu.SafeStringBaseVtable, "DungeonEast1");
+
+                constexpr uint32_t kArSp = 0x08500600U;
+                constexpr uint32_t kArRet = 0x001B9A00U;
+                pushCalleeRegs(kArSp, 20U, 4U, 11U, kArRet);
+                FakeState ar{};
+                ar.r[13] = kArSp;
+                ar.r[14] = eu.AreaTableScannerPc + 0xB8U;
+                ar.r[10] = inputHit;
+                ar.r[11] = 0U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                          ar, mem, &next) &&
+                            checkRestoredRegs(ar, kArSp, 20U, 4U, 11U, kArRet, next) &&
+                            ar.r[0] == kAreaTblBase + 2U * 24U,
+                        "AreaTableScanner skips empty entry and returns matching table entry address");
+
+                pushCalleeRegs(kArSp, 20U, 4U, 11U, kArRet);
+                ar = {};
+                ar.r[13] = kArSp;
+                ar.r[14] = eu.AreaTableScannerPc + 0x78U;
+                ar.r[10] = inputMiss;
+                ar.r[11] = 0U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                          ar, mem, &next) &&
+                            checkRestoredRegs(ar, kArSp, 20U, 4U, 11U, kArRet, next) &&
+                            ar.r[0] == 0U,
+                        "AreaTableScanner returns 0 on miss and restores stack/regs");
+
+                // MapFieldInclude: hit -> r0=1, miss -> r0=0, both jump to MapFieldIncludeBlxPc + 0xC8.
+                constexpr uint32_t kMfSp = 0x08500700U;
+                const uint32_t hayObj = makeSafeStr(eu.SafeStringBaseVtable, "FieldLight18_Castle");
+                const uint32_t ndlHit = makeSafeStr(eu.SafeStringBaseVtable, "Castle");
+                const uint32_t ndlMiss = makeSafeStr(eu.SafeStringBaseVtable, "Desert");
+                mem.PutU32(kMfSp + 0xA8U, hayObj);
+                mem.PutU32(kMfSp + 0x9CU, 13U);
+                FakeState mf{};
+                mf.r[13] = kMfSp;
+                mf.r[14] = eu.MapFieldIncludeBlxPc + 0x04U;
+                mf.r[5] = 0U;
+                mf.r[10] = ndlHit;
+                mf.r[11] = 6U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                          mf, mem, &next) &&
+                            next == eu.MapFieldIncludeBlxPc + 0xC8U && mf.r[0] == 1U,
+                        "MapFieldInclude finds match and jumps directly to cmp r0, #0");
+                mf.r[5] = 0U;
+                mf.r[10] = ndlMiss;
+                mf.r[11] = 6U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                                          mf, mem, &next) &&
+                            next == eu.MapFieldIncludeBlxPc + 0xC8U && mf.r[0] == 0U,
+                        "MapFieldInclude returns 0 on miss and jumps directly to cmp r0, #0");
+            }
+
+            // Close active scope cleanly.
+            Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc,
+                                      scopeSt, mem, &scopeNext) &&
+                        hooks.SafeStringActiveScopeCount() == 0U,
+                    "Final test scope exits cleanly");
+        }
+
+        // 3) Optional real code.bin verification via env var (zero hardcoded host paths in git).
+        if (const char* codeBinEnv = std::getenv("ALBW_TEST_CODE_BIN");
+            codeBinEnv != nullptr && codeBinEnv[0] != '\0') {
+            std::ifstream ifs(codeBinEnv, std::ios::binary);
+            std::vector<uint8_t> codeBytes((std::istreambuf_iterator<char>(ifs)),
+                                           std::istreambuf_iterator<char>());
+            Require(codeBytes.size() >= 0x00600000U,
+                    "ALBW_TEST_CODE_BIN reads full decrypted code.bin image");
+            struct FlatCodeMem {
+                std::vector<uint8_t> Buf;
+                uint32_t Base = 0x00100000U;
+                bool IsMapped(uint32_t addr, size_t sz) const noexcept {
+                    return addr >= Base &&
+                           static_cast<uint64_t>(addr - Base) + sz <= Buf.size();
+                }
+                bool Read8(uint32_t addr, uint8_t* out) noexcept {
+                    if (!IsMapped(addr, 1U)) return false;
+                    *out = Buf[addr - Base];
+                    return true;
+                }
+                bool Read16(uint32_t addr, uint16_t* out) noexcept {
+                    if (!IsMapped(addr, 2U)) return false;
+                    std::memcpy(out, &Buf[addr - Base], 2U);
+                    return true;
+                }
+                bool Read32(uint32_t addr, uint32_t* out) noexcept {
+                    if (!IsMapped(addr, 4U)) return false;
+                    std::memcpy(out, &Buf[addr - Base], 4U);
+                    return true;
+                }
+                bool Write8(uint32_t addr, uint8_t v) noexcept {
+                    if (!IsMapped(addr, 1U)) return false;
+                    Buf[addr - Base] = v;
+                    return true;
+                }
+                bool Write16(uint32_t addr, uint16_t v) noexcept {
+                    if (!IsMapped(addr, 2U)) return false;
+                    std::memcpy(&Buf[addr - Base], &v, 2U);
+                    return true;
+                }
+                bool Write32(uint32_t addr, uint32_t v) noexcept {
+                    if (!IsMapped(addr, 4U)) return false;
+                    std::memcpy(&Buf[addr - Base], &v, 4U);
+                    return true;
+                }
+                bool WriteHostBytes(uint32_t addr, std::span<const uint8_t> bytes) noexcept {
+                    if (!IsMapped(addr, bytes.size())) return false;
+                    std::memcpy(&Buf[addr - Base], bytes.data(), bytes.size());
+                    return true;
+                }
+            } flat{std::move(codeBytes), 0x00100000U};
+            AlbwRuntimeHooks hooks{};
+            AlbwRuntimeConfig cfg{};
+            hooks.Update(flat, cfg);
+            const auto st = hooks.GetStats();
+            const auto ss = hooks.GetSafeStringAccelStats();
+            Require(st.SignatureMatches && st.SafeStringAccelVerified &&
+                        ss.SarcSlotAPatched && ss.SarcSlotBPatched && ss.ScopeHooksPatched >= 5U,
+                    "Real ALBW code.bin passes full SafeString fingerprint verification and vtable patching");
+        }
+    }
+
+    // Wave 11b: RAM-tiered ALBW hot-RomFS boot preloading (src/albw_boot_romfs.h).
+    {
+        // 1) Tier selection across Applet, Lean, Medium, Full, and unknown/0 inputs.
+        Require(SelectAlbwRomFsPreloadBudgetBytes(440ULL << 20, 380ULL << 20) ==
+                    kAlbwRomFsPreloadBudgetAppletBytes,
+                "Applet (<768 MiB) selects 16 MiB ALBW boot RomFS budget");
+        Require(SelectAlbwRomFsPreloadBudgetBytes(768ULL << 20, 768ULL << 20) ==
+                    kAlbwRomFsPreloadBudgetLeanBytes &&
+                    SelectAlbwRomFsPreloadBudgetBytes(0U, 0U) == kAlbwRomFsPreloadBudgetLeanBytes,
+                "Lean (768..1407 MiB or 0) selects 32 MiB ALBW boot RomFS budget");
+        Require(SelectAlbwRomFsPreloadBudgetBytes(3285ULL << 20, 1536ULL << 20) ==
+                    kAlbwRomFsPreloadBudgetMediumBytes,
+                "Medium (1408..2559 MiB, e.g. Ryujinx 1536 MiB heap) selects 48 MiB budget");
+        Require(SelectAlbwRomFsPreloadBudgetBytes(3189ULL << 20, 3159ULL << 20) ==
+                    kAlbwRomFsPreloadBudgetFullBytes,
+                "Full Switch Title-Override (>=2560 MiB) selects 128 MiB budget");
+
+        // 2) Synthetic RomFS reader: ascending offset sort, exclusion of Manual & giant .bcstm,
+        //    budget enforcement, duplicate-free paths, and failed-read accounting.
+        struct SynthFile {
+            std::string Path;
+            uint64_t Offset = 0U;
+            std::vector<uint8_t> Data;
+            bool FailRead = false;
+        };
+        struct SynthRomFs {
+            std::vector<SynthFile> Files;
+            std::vector<uint64_t> ReadOffsets;
+        } rom{};
+
+        // Deliberately assign non-monotonic offsets to prove ascending offset sort.
+        rom.Files.push_back({"World/Shader/ZeldaShader.shbin", 90000U, std::vector<uint8_t>(64U, 0x11U), false});
+        rom.Files.push_back({"Archive/ActorCommon.szs", 10000U, std::vector<uint8_t>(512U, 0x22U), false});
+        rom.Files.push_back({"Archive/Lyt_Play.arc", 70000U, std::vector<uint8_t>(256U, 0x33U), false});
+        rom.Files.push_back({"EU/RegionBoot.szs", 30000U, std::vector<uint8_t>(128U, 0x44U), false});
+        rom.Files.push_back({"EU/Manual/cfa/Manual.cfa", 20000U, std::vector<uint8_t>(1024U, 0x55U), false});
+        rom.Files.push_back({"EU_English/Message.szs", 50000U, std::vector<uint8_t>(128U, 0x66U), false});
+        rom.Files.push_back({"World/Sound/Jack.bcsar", 40000U, std::vector<uint8_t>(1024U, 0x77U), false});
+        rom.Files.push_back({"World/Sound/stream/ItemFanfare.ry.32.dspadpcm.bcstm", 60000U,
+                             std::vector<uint8_t>(128U, 0x88U), false});
+        rom.Files.push_back({"World/Sound/stream/BGM_FieldLight.bcstm", 80000U,
+                             std::vector<uint8_t>(600U * 1024U, 0x99U), false}); // > 512 KiB -> excluded!
+        rom.Files.push_back({"Archive/FieldLight16.szs", 5000U, std::vector<uint8_t>(512U, 0xAAU), false});
+        rom.Files.push_back({"Archive/FieldLight18.szs", 15000U, std::vector<uint8_t>(256U, 0xBBU), true});
+
+        StarboardCtr::TitleRomFsReader reader{};
+        reader.Context = &rom;
+        reader.LocateFile = [](void* ctx, std::string_view relPath, uint64_t* outOff,
+                               uint64_t* outSize) -> bool {
+            const auto& r = *static_cast<const SynthRomFs*>(ctx);
+            for (const auto& f : r.Files) {
+                if (f.Path == relPath) {
+                    if (outOff != nullptr) *outOff = f.Offset;
+                    if (outSize != nullptr) *outSize = f.Data.size();
+                    return true;
+                }
+            }
+            return false;
+        };
+        reader.ReadRange = [](void* ctx, uint64_t absOff, std::span<uint8_t> dst) -> bool {
+            auto& r = *static_cast<SynthRomFs*>(ctx);
+            r.ReadOffsets.push_back(absOff);
+            for (const auto& f : r.Files) {
+                if (f.Offset == absOff && f.Data.size() == dst.size()) {
+                    if (f.FailRead) return false;
+                    std::memcpy(dst.data(), f.Data.data(), dst.size());
+                    return true;
+                }
+            }
+            return false;
+        };
+        reader.ListFiles = [](void* ctx, std::string_view dirPrefix,
+                              std::vector<std::string>& outPaths) {
+            const auto& r = *static_cast<const SynthRomFs*>(ctx);
+            for (const auto& f : r.Files) {
+                std::string full = "/" + f.Path;
+                if (dirPrefix.empty() || full.starts_with(dirPrefix)) {
+                    outPaths.push_back(std::move(full));
+                }
+            }
+        };
+
+        std::vector<StarboardCtr::TitleVirtualRomFsFile> outFiles;
+        const auto stats = BuildAlbwBootVirtualRomFsFiles(reader, outFiles, 64ULL * 1024ULL);
+        Require(stats.FilesLoaded == 8U && stats.FilesFailedRead == 1U && stats.FilesSkippedBudget == 0U,
+                "Synthetic ALBW boot RomFS loads 8 valid files, skips Manual & giant .bcstm, counts failed read");
+        bool strictlyAscending = !rom.ReadOffsets.empty();
+        for (size_t i = 1U; i < rom.ReadOffsets.size(); ++i) {
+            if (rom.ReadOffsets[i] <= rom.ReadOffsets[i - 1U]) {
+                strictlyAscending = false;
+                break;
+            }
+        }
+        Require(strictlyAscending,
+                "ALBW boot RomFS reads files in strictly ascending base RomFS offset order");
+        bool hasManual = false;
+        bool hasGiantStream = false;
+        bool hasShortJingle = false;
+        bool hasField16 = false;
+        std::unordered_set<std::string> seenOut;
+        bool hasDup = false;
+        for (const auto& vf : outFiles) {
+            if (!seenOut.insert(vf.Path).second) hasDup = true;
+            if (vf.Path.find("Manual") != std::string::npos) hasManual = true;
+            if (vf.Path.find("BGM_FieldLight") != std::string::npos) hasGiantStream = true;
+            if (vf.Path.find("ItemFanfare") != std::string::npos) hasShortJingle = true;
+            if (vf.Path == "Archive/FieldLight16.szs") hasField16 = true;
+            Require(vf.VirtualSize == vf.StaticData.size() && vf.VirtualSize > 0U,
+                    "Every preloaded virtual RomFS file preserves exact unmodified byte size");
+        }
+        Require(!hasDup && !hasManual && !hasGiantStream && hasShortJingle && hasField16,
+                "ALBW boot RomFS has zero duplicates, excludes Manual & giant BGM, includes short jingle & FieldLight16");
+
+        // Tight budget skips oversized files cleanly without exceeding budgetBytes.
+        rom.ReadOffsets.clear();
+        std::vector<StarboardCtr::TitleVirtualRomFsFile> tinyOut;
+        const auto tinyStats = BuildAlbwBootVirtualRomFsFiles(reader, tinyOut, 700U);
+        Require(tinyStats.BytesLoaded <= 700U && tinyStats.FilesSkippedBudget > 0U,
+                "ALBW boot RomFS strictly enforces byte budget and tracks skipped count");
+
+        // 3) Optional real romfs.bin verification via env var (zero hardcoded host paths in git).
+        if (const char* romfsEnv = std::getenv("ALBW_TEST_ROMFS_BIN");
+            romfsEnv != nullptr && romfsEnv[0] != '\0') {
+            std::ifstream rf(romfsEnv, std::ios::binary);
+            Require(rf.good(), "ALBW_TEST_ROMFS_BIN opens cleanly");
+            char magic[4]{};
+            rf.read(magic, 4);
+            const uint64_t romfsBase = (std::memcmp(magic, "IVFC", 4) == 0) ? 0x1000ULL : 0ULL;
+            rf.seekg(static_cast<std::streamoff>(romfsBase));
+            uint32_t hdr[10]{};
+            rf.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+            const uint32_t dirMetaOff = hdr[3];
+            const uint32_t dirMetaLen = hdr[4];
+            const uint32_t fileMetaOff = hdr[7];
+            const uint32_t fileMetaLen = hdr[8];
+            const uint32_t dataOff = hdr[9];
+            std::vector<uint8_t> dirMeta(dirMetaLen);
+            std::vector<uint8_t> fileMeta(fileMetaLen);
+            rf.seekg(static_cast<std::streamoff>(romfsBase + dirMetaOff));
+            rf.read(reinterpret_cast<char*>(dirMeta.data()), static_cast<std::streamsize>(dirMetaLen));
+            rf.seekg(static_cast<std::streamoff>(romfsBase + fileMetaOff));
+            rf.read(reinterpret_cast<char*>(fileMeta.data()), static_cast<std::streamsize>(fileMetaLen));
+
+            struct RealRomFsCtx {
+                std::ifstream* File = nullptr;
+                std::unordered_map<std::string, std::pair<uint64_t, uint64_t>> Map;
+                std::vector<std::string> Paths;
+                uint64_t LastReadOffset = 0U;
+                bool Ascending = true;
+            } rctx{&rf, {}, {}, 0U, true};
+
+            const auto readU32At = [](const std::vector<uint8_t>& buf, uint32_t off) -> uint32_t {
+                uint32_t v = 0U;
+                std::memcpy(&v, buf.data() + off, 4U);
+                return v;
+            };
+            const auto readU64At = [](const std::vector<uint8_t>& buf, uint32_t off) -> uint64_t {
+                uint64_t v = 0U;
+                std::memcpy(&v, buf.data() + off, 8U);
+                return v;
+            };
+            std::vector<std::pair<uint32_t, std::string>> dirStack{{0U, ""}};
+            while (!dirStack.empty()) {
+                const auto [doff, prefix] = dirStack.back();
+                dirStack.pop_back();
+                const uint32_t childDir = readU32At(dirMeta, doff + 8U);
+                const uint32_t childFile = readU32At(dirMeta, doff + 12U);
+                const uint32_t nameLen = readU32At(dirMeta, doff + 20U);
+                std::string cur = prefix;
+                if (nameLen > 0U) {
+                    for (uint32_t i = 0U; i < nameLen; i += 2U) {
+                        cur.push_back(static_cast<char>(dirMeta[doff + 24U + i]));
+                    }
+                    cur.push_back('/');
+                }
+                uint32_t fo = childFile;
+                while (fo != 0xFFFFFFFFU) {
+                    const uint32_t fsib = readU32At(fileMeta, fo + 4U);
+                    const uint64_t fdoff = readU64At(fileMeta, fo + 8U);
+                    const uint64_t fsize = readU64At(fileMeta, fo + 16U);
+                    const uint32_t fnlen = readU32At(fileMeta, fo + 28U);
+                    std::string fname = cur;
+                    for (uint32_t i = 0U; i < fnlen; i += 2U) {
+                        fname.push_back(static_cast<char>(fileMeta[fo + 32U + i]));
+                    }
+                    rctx.Map.emplace(fname, std::make_pair(romfsBase + dataOff + fdoff, fsize));
+                    rctx.Paths.push_back("/" + fname);
+                    fo = fsib;
+                }
+                uint32_t c = childDir;
+                while (c != 0xFFFFFFFFU) {
+                    dirStack.emplace_back(c, cur);
+                    c = readU32At(dirMeta, c + 4U);
+                }
+            }
+
+            StarboardCtr::TitleRomFsReader realReader{};
+            realReader.Context = &rctx;
+            realReader.LocateFile = [](void* ctx, std::string_view rel, uint64_t* outOff,
+                                       uint64_t* outSize) -> bool {
+                const auto& c = *static_cast<const RealRomFsCtx*>(ctx);
+                const auto it = c.Map.find(std::string(rel));
+                if (it == c.Map.end()) return false;
+                if (outOff != nullptr) *outOff = it->second.first;
+                if (outSize != nullptr) *outSize = it->second.second;
+                return true;
+            };
+            realReader.ReadRange = [](void* ctx, uint64_t absOff, std::span<uint8_t> dst) -> bool {
+                auto& c = *static_cast<RealRomFsCtx*>(ctx);
+                if (absOff < c.LastReadOffset) c.Ascending = false;
+                c.LastReadOffset = absOff;
+                c.File->seekg(static_cast<std::streamoff>(absOff));
+                c.File->read(reinterpret_cast<char*>(dst.data()), static_cast<std::streamsize>(dst.size()));
+                return c.File->good();
+            };
+            realReader.ListFiles = [](void* ctx, std::string_view dirPrefix,
+                                      std::vector<std::string>& outPaths) {
+                const auto& c = *static_cast<const RealRomFsCtx*>(ctx);
+                for (const std::string& p : c.Paths) {
+                    if (dirPrefix.empty() || p.starts_with(dirPrefix)) {
+                        outPaths.push_back(p);
+                    }
+                }
+            };
+
+            const std::array<uint64_t, 4> kBudgets{{
+                kAlbwRomFsPreloadBudgetAppletBytes,
+                kAlbwRomFsPreloadBudgetLeanBytes,
+                kAlbwRomFsPreloadBudgetMediumBytes,
+                kAlbwRomFsPreloadBudgetFullBytes,
+            }};
+            for (uint64_t b : kBudgets) {
+                rctx.LastReadOffset = 0U;
+                rctx.Ascending = true;
+                std::vector<StarboardCtr::TitleVirtualRomFsFile> vf;
+                const auto st = BuildAlbwBootVirtualRomFsFiles(realReader, vf, b);
+                Require(st.FilesLoaded > 0U && st.FilesFailedRead == 0U &&
+                            st.BytesLoaded <= b && rctx.Ascending,
+                        "Real romfs.bin tier preloads cleanly within budget in ascending offset order");
+                bool foundJack = false;
+                bool foundField16 = false;
+                bool foundManual = false;
+                bool foundGiantStream = false;
+                for (const auto& f : vf) {
+                    if (f.Path == "World/Sound/Jack.bcsar") foundJack = true;
+                    if (f.Path == "Archive/FieldLight16.szs") foundField16 = true;
+                    if (f.Path.find("/Manual/") != std::string::npos) foundManual = true;
+                    if (f.Path.starts_with("World/Sound/stream/") &&
+                        f.VirtualSize > kAlbwRomFsMaxShortStreamBytes) {
+                        foundGiantStream = true;
+                    }
+                }
+                Require(!foundManual && !foundGiantStream,
+                        "Real romfs.bin preload excludes Manual and giant looping BGM streams");
+                if (b == kAlbwRomFsPreloadBudgetFullBytes) {
+                    Require(foundJack && foundField16,
+                            "Full 128 MiB tier preloads Jack.bcsar and FieldLight16.szs");
+                }
+                std::printf("ALBW_REAL_ROMFS_TEST budget=%lluMiB files=%zu bytes=%.2fMiB skipped=%zu jack=%d fl16=%d\n",
+                            static_cast<unsigned long long>(b >> 20U), st.FilesLoaded,
+                            static_cast<double>(st.BytesLoaded) / (1024.0 * 1024.0),
+                            st.FilesSkippedBudget, foundJack ? 1 : 0, foundField16 ? 1 : 0);
+            }
+        }
     }
 
     detail::ShutdownMenuAssetWarmWorker();

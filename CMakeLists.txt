@@ -54,7 +54,8 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
         "${CMAKE_CURRENT_SOURCE_DIR}/src/albw_overworld_lod.cpp")
     target_include_directories(albw_hooks_tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/tools/sm3dl/native_game_runtime")
+        "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/tools/sm3dl/native_game_runtime"
+        "${CMAKE_CURRENT_SOURCE_DIR}/deps/starboard-ctr/runtime/three_ds_recomp/include")
     target_compile_features(albw_hooks_tests PRIVATE cxx_std_20)
     add_test(NAME albw_hooks_tests COMMAND albw_hooks_tests)
 

@@ -1047,11 +1047,11 @@ inline void RegisterTitleHooks() noexcept {
     h.TextureColorTransform = MakeAlbwTextureColorTransformHooksOutOfLine();
     h.PatchDecompressedData = &AlbwPatchMessageTextOutOfLine;
     h.SuppressInputFrameDelay = &AlbwSuppressInputFrameDelayOutOfLine;
-    // Build 9+: run pure vanilla-weight FieldLight/FieldDark SZS archives on
-    // normal boot (instant boot, zero 64 ms Relocate stall, zero LOD seam or
-    // missing-water artefacts, 100% native v0.1.0 savestate RomFS size) while
-    // keeping legacy multi-region savestate rescue intact for Builds 5/6/7.
-    h.BuildVirtualRomFsFiles = nullptr;
+    // RAM-tiered sequential boot RomFS preload of hot unmodified vanilla-weight
+    // assets (16/32/48/128 MiB by available Switch RAM; 100% cross-tier savestate
+    // compatible and lower priority than user mods), while keeping legacy
+    // multi-region savestate rescue intact for Builds 5/6/7.
+    h.BuildVirtualRomFsFiles = &BuildAlbwBootVirtualRomFs;
     h.BuildLegacyVirtualRomFsFiles = &BuildAlbwLegacyOverworldLodVirtualRomFsFiles;
     // Standard CTR Memory Mode 2 (96 MiB) + two targeted heap sizing patches:
     //  1. ResMgr::initialize (0x00103E9C, identical across EU/NA/JP): expand

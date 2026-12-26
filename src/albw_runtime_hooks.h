@@ -16,6 +16,7 @@
 
 #include "albw_build_signatures.h"
 #include "albw_native_menu.h"
+#include "albw_safestring_accel.h"
 #include "starboard_hd_rumble.h"
 #include "starboard_title_hooks.h"
 
@@ -477,6 +478,8 @@ class AlbwRuntimeHooks {
         bool MenuActionHookPatched = false;
         bool PreloadHookPatched = false;
         bool FieldMapCalcHookPatched = false;
+        bool SafeStringAccelVerified = false;
+        bool SafeStringAccelPatched = false;
         uint64_t PatchWrites = 0;
         uint64_t FrustumPreCalls = 0;
         uint64_t FrustumPostRestores = 0;
@@ -507,6 +510,12 @@ class AlbwRuntimeHooks {
     }
 
     [[nodiscard]] const Stats& GetStats() const noexcept { return mStats; }
+    [[nodiscard]] AlbwSafeStringAccelerator::Stats GetSafeStringAccelStats() const noexcept {
+        return mSafeStringAccel.GetStats();
+    }
+    [[nodiscard]] uint32_t SafeStringActiveScopeCount() const noexcept {
+        return mSafeStringAccel.ActiveScopeCount();
+    }
     [[nodiscard]] float SmoothDistScale() const noexcept { return mSmoothDistScale; }
     [[nodiscard]] float SmoothEdgeShiftX() const noexcept { return mSmoothEdgeShiftX; }
     [[nodiscard]] float SmoothEdgeShiftZ() const noexcept { return mSmoothEdgeShiftZ; }
@@ -514,7 +523,7 @@ class AlbwRuntimeHooks {
     [[nodiscard]] bool HasPatchedHooks() const noexcept {
         return mStats.FrustumHookPatched || mStats.CameraZoomHookPatched ||
                mStats.MenuActionHookPatched || mStats.PreloadHookPatched ||
-               mStats.FieldMapCalcHookPatched;
+               mStats.FieldMapCalcHookPatched || mSafeStringAccel.HasPatchedHooks();
     }
 
     [[nodiscard]] bool IsZoomSettledAtNormal() const noexcept {
@@ -534,7 +543,8 @@ class AlbwRuntimeHooks {
         return pc == kFrustumHookPc || pc == kCameraZoomHookPc ||
                pc == kMenuActionHookPc || pc == kMenuActionResumePc ||
                pc == kPreloadHookPc || pc == kFieldMapCalcHookPc ||
-               pc == kFieldMapCalcPostBasePc;
+               pc == kFieldMapCalcPostBasePc ||
+               AlbwSafeStringAccelerator::HandlesPc(pc);
     }
 
     [[nodiscard]] bool ShouldUpdate(const AlbwRuntimeConfig& config) const noexcept {
@@ -571,6 +581,9 @@ class AlbwRuntimeHooks {
         mStats.MenuActionHookPatched = false;
         mStats.PreloadHookPatched = false;
         mStats.FieldMapCalcHookPatched = false;
+        mStats.SafeStringAccelVerified = false;
+        mStats.SafeStringAccelPatched = false;
+        mSafeStringAccel.NoteStateRestored();
         mFieldMapCalcOrigPc = 0U;
         mFieldMapBaseCalcPc = 0U;
         mBuild = nullptr;
@@ -690,6 +703,9 @@ class AlbwRuntimeHooks {
                            mBuild->BorderPreloadTriggerCalcOrigPc, kPreloadHookPc,
                            true, mStats.PreloadHookPatched);
         PatchFieldMapCalcHook(memory);
+        mSafeStringAccel.SyncPatches(memory, *mBuild, &mStats.PatchWrites);
+        mStats.SafeStringAccelVerified = mSafeStringAccel.IsVerified();
+        mStats.SafeStringAccelPatched = mSafeStringAccel.HasPatchedHooks();
         ++mPreloadTick;
 
         // Reconcile stale ActionTable bit 0x100 flags whenever Invincible is
@@ -780,6 +796,9 @@ class AlbwRuntimeHooks {
         }
         if (pc == kFieldMapCalcPostBasePc) {
             return ExecuteFieldMapCalcPostBase(state, memory, nextPc);
+        }
+        if (AlbwSafeStringAccelerator::HandlesPc(pc)) {
+            return mSafeStringAccel.ExecuteHook(pc, state, memory, *mBuild, nextPc);
         }
         return ExecuteCameraZoomHook(state, memory, nextPc);
     }
@@ -6714,6 +6733,7 @@ private:
     mutable StarboardCtr::DoubleBufferedSnapshotChannel<AlbwStageNameSnapshot> mStageNameChannel{};
     mutable std::array<char, 48> mLastPublishedStageName{};
     mutable std::atomic<uint8_t> mPublishedMode{0U};
+    AlbwSafeStringAccelerator mSafeStringAccel{};
 };
 
 inline constexpr std::array<StarboardCtr::TitleCheatOption, 5> kAlbwCameraDistanceOptions{{

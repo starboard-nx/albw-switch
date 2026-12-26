@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <vector>
 
 namespace StarboardTitle {
 
@@ -23,5 +24,7 @@ void OnAlbwSettingChanged(std::string_view key, int valueIndex) noexcept;
 [[nodiscard]] std::span<const StarboardCtr::TextureHashAlias> AlbwTextureHashAliasesOutOfLine() noexcept;
 bool AlbwPatchMessageTextOutOfLine(std::span<uint8_t> data) noexcept;
 [[nodiscard]] bool AlbwSuppressInputFrameDelayOutOfLine() noexcept;
+void BuildAlbwBootVirtualRomFs(const StarboardCtr::TitleRomFsReader& reader,
+                               std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles);
 
 } // namespace StarboardTitle
