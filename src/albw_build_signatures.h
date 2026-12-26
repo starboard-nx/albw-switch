@@ -137,6 +137,15 @@ struct AlbwBuildInfo {
     uint32_t RfindCallerVirtualPc = 0U;
     std::array<uint32_t, 7> MapFactorySlots{};
     std::array<uint32_t, 7> MapFactoryOrigPcs{};
+    // Archive::getFile (vtable[2] on Archive subclasses, 2 slots across all 5 regions).
+    uint32_t ArchiveGetFileSlotA = 0U;
+    uint32_t ArchiveGetFileSlotB = 0U;
+    uint32_t ArchiveGetFilePc = 0U;
+    // FlowRunner::vtable[7] (isEventDone) + RailMgr static pointer (all 5 regions)
+    // for authentic FieldLight_A17 Gulley reverse rail-walk exit.
+    uint32_t FlowRunnerIsEventDoneVtableSlot = 0U;
+    uint32_t FlowRunnerIsEventDoneOrigPc = 0U;
+    uint32_t RailMgrStaticPtr = 0U;
 };
 
 inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
@@ -226,6 +235,12 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x0030CC5CU, // rfindIndex virtual caller
         {{0x007669CCU, 0x00766D34U, 0x00766764U, 0x007676D4U, 0x00768564U, 0x0076793CU, 0x00767E0CU}},
         {{0x0060A720U, 0x0060A74CU, 0x0060299CU, 0x006069BCU, 0x006069E8U, 0x00604B58U, 0x00604BB8U}},
+        0x006D7864U, // Archive::getFile vtable slot A
+        0x006EFF24U, // Archive::getFile vtable slot B
+        0x003FF0B8U, // Archive::getFile
+        0x006DF76CU, // FlowRunner::vtable[7] (isEventDone)
+        0x0030A590U, // FlowRunner::isEventDone
+        0x0070C8E0U, // RailMgr*
     },
     // North America v0 (CTR-P-BZLE, 00040000000EC300)
     {
@@ -313,6 +328,12 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x0030CC80U, // rfindIndex virtual caller
         {{0x007669CCU, 0x00766D34U, 0x00766764U, 0x007676D4U, 0x00768564U, 0x0076793CU, 0x00767E0CU}},
         {{0x0060A748U, 0x0060A774U, 0x006029C4U, 0x006069E4U, 0x00606A10U, 0x00604B80U, 0x00604BE0U}},
+        0x006D7864U, // Archive::getFile vtable slot A
+        0x006EFF24U, // Archive::getFile vtable slot B
+        0x003FF0D8U, // Archive::getFile
+        0x006DF76CU, // FlowRunner::vtable[7] (isEventDone)
+        0x0030A5B4U, // FlowRunner::isEventDone
+        0x0070C8E0U, // RailMgr*
     },
     // Japan v0 (CTR-P-BZLJ, 00040000000EC200)
     {
@@ -400,6 +421,12 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x0030DFE0U, // rfindIndex virtual caller
         {{0x007689D4U, 0x00768D3CU, 0x0076876CU, 0x007696DCU, 0x0076A56CU, 0x00769944U, 0x00769E14U}},
         {{0x0060C480U, 0x0060C4ACU, 0x006046FCU, 0x0060871CU, 0x00608748U, 0x006068B8U, 0x00606918U}},
+        0x006D98C8U, // Archive::getFile vtable slot A
+        0x006F1F98U, // Archive::getFile vtable slot B
+        0x00400488U, // Archive::getFile
+        0x006E17D0U, // FlowRunner::vtable[7] (isEventDone)
+        0x0030B914U, // FlowRunner::isEventDone
+        0x0070E8E0U, // RailMgr*
     },
     // Korea v0 (CTR-P-BZLK, 0004000000115800)
     {
@@ -487,6 +514,12 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x0030CEE4U, // rfindIndex virtual caller
         {{0x007669FCU, 0x00766D64U, 0x00766794U, 0x00767704U, 0x00768594U, 0x0076796CU, 0x00767E3CU}},
         {{0x0060ABA4U, 0x0060ABD0U, 0x00602DF0U, 0x00606E40U, 0x00606E6CU, 0x00604FACU, 0x0060500CU}},
+        0x006D7864U, // Archive::getFile vtable slot A
+        0x006EFF24U, // Archive::getFile vtable slot B
+        0x003FF3B8U, // Archive::getFile
+        0x006DF76CU, // FlowRunner::vtable[7] (isEventDone)
+        0x0030A818U, // FlowRunner::isEventDone
+        0x0070C8E0U, // RailMgr*
     },
     // Taiwan v0 (CTR-P-BZLZ, 0004000000115700)
     {
@@ -574,6 +607,12 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x0030CDA8U, // rfindIndex virtual caller
         {{0x007669FCU, 0x00766D64U, 0x00766794U, 0x00767704U, 0x00768594U, 0x0076796CU, 0x00767E3CU}},
         {{0x0060A9CCU, 0x0060A9F8U, 0x00602C18U, 0x00606C68U, 0x00606C94U, 0x00604DD4U, 0x00604E34U}},
+        0x006D7864U, // Archive::getFile vtable slot A
+        0x006EFF24U, // Archive::getFile vtable slot B
+        0x003FF200U, // Archive::getFile
+        0x006DF76CU, // FlowRunner::vtable[7] (isEventDone)
+        0x0030A6DCU, // FlowRunner::isEventDone
+        0x0070C8E0U, // RailMgr*
     },
 }};
 

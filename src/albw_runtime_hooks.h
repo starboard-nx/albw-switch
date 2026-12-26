@@ -103,6 +103,7 @@ class AlbwRuntimeHooks {
     static constexpr uint32_t kMenuActionHookPc = 0xFFFF0130U;
     static constexpr uint32_t kMenuActionResumePc = 0xFFFF0134U;
     static constexpr uint32_t kPreloadHookPc = 0xFFFF0140U;
+    static constexpr uint32_t kFlowEventDoneHookPc = 0xFFFF0144U;
     static constexpr uint32_t kFieldMapCalcHookPc = 0xFFFF0150U;
     static constexpr uint32_t kFieldMapCalcPostBasePc = 0xFFFF0154U;
 
@@ -148,6 +149,13 @@ class AlbwRuntimeHooks {
     // Camera distance / zoom parameters and struct offsets.
     static constexpr float kCameraZoomSmoothInAlpha = 0.24F;
     static constexpr float kCameraZoomSmoothOutAlpha = 0.14F;
+    static constexpr float kWallMergeZoomOutAlpha = 0.28F;
+    // Small indoor house/shop rooms (IndoorLight=2, IndoorDark=3) terminate
+    // their south wall occluder just below the native 3DS vertical frustum;
+    // flooring Very Far (0.70x) to 0.80x indoors keeps the south wall cleanly
+    // past the bottom edge during doorway exits while leaving Far (0.84x) and
+    // Normal (1.00x) untouched.
+    static constexpr float kIndoorMinCameraZoom = 0.80F;
     static constexpr float kCameraZoomSnapEpsilon = 0.0005F;
     static constexpr float kCameraZoomMaxCoordMagnitude = 1.0e6F;
     static constexpr float kEdgeShiftSmoothAlpha = 0.25F;
@@ -193,13 +201,23 @@ class AlbwRuntimeHooks {
     static constexpr uint32_t kCameraStateMgrCurrentOffset = 0xE34U;
     static constexpr uint32_t kGameCameraWallMergeFlagOffset = 0x1F4U;
 
-    // EventMgr / StageMgr auto-reset offsets.
+    // EventMgr (FaderMgr) / StageMgr / FlowRunner / RailMgr offsets.
     static constexpr uint32_t kEventMgrSlotsOffset = 0x10U;
     static constexpr uint32_t kEventMgrSlotCount = 15U;
     static constexpr uint32_t kEventMgrActiveCountOffset = 0x54U;
+    static constexpr uint32_t kEventSlotFadeAlphaOffset = 0x1E4U;
     static constexpr uint32_t kEventSlotActiveFlagOffset = 0x1E9U;
     static constexpr uint32_t kStageMgrWorldOffset = 0x18U;
     static constexpr uint32_t kStageMgrAreaOffset = 0x1CU;
+    static constexpr uint32_t kFlowRunnerNodePtrOffset = 0xF0U;
+    static constexpr uint32_t kRailMgrInnerOffset = 0x38U;
+    static constexpr uint32_t kRailMgrArrayOffset = 0x15B4CU;
+    static constexpr uint32_t kRailPointCountOffset = 0x20U;
+    static constexpr uint32_t kRailPointsPtrOffset = 0x28U;
+    static constexpr uint32_t kRailPointPosXOffset = 0x18U;
+    static constexpr uint32_t kRailPointPosYOffset = 0x1CU;
+    static constexpr uint32_t kRailPointPosZOffset = 0x20U;
+    static constexpr uint32_t kA17GulleyWalkMaxFrames = 240U;
     static constexpr int8_t kOctoballWorld = 1;
     static constexpr int32_t kOctoballArea = 38;
 
@@ -477,6 +495,7 @@ class AlbwRuntimeHooks {
         bool CameraZoomHookPatched = false;
         bool MenuActionHookPatched = false;
         bool PreloadHookPatched = false;
+        bool FlowEventDoneHookPatched = false;
         bool FieldMapCalcHookPatched = false;
         bool SafeStringAccelVerified = false;
         bool SafeStringAccelPatched = false;
@@ -492,6 +511,7 @@ class AlbwRuntimeHooks {
         uint64_t CameraZoomPassthroughCalls = 0;
         uint64_t DirectMenuActions = 0;
         uint64_t PreloadThrashSuppressed = 0;
+        uint64_t A17GulleyWalkRedirects = 0;
         uint64_t EnergyWrites = 0;
         uint64_t RupeeWrites = 0;
         uint64_t InvincibleWrites = 0;
@@ -523,7 +543,8 @@ class AlbwRuntimeHooks {
     [[nodiscard]] bool HasPatchedHooks() const noexcept {
         return mStats.FrustumHookPatched || mStats.CameraZoomHookPatched ||
                mStats.MenuActionHookPatched || mStats.PreloadHookPatched ||
-               mStats.FieldMapCalcHookPatched || mSafeStringAccel.HasPatchedHooks();
+               mStats.FlowEventDoneHookPatched || mStats.FieldMapCalcHookPatched ||
+               mSafeStringAccel.HasPatchedHooks();
     }
 
     [[nodiscard]] bool IsZoomSettledAtNormal() const noexcept {
@@ -542,8 +563,8 @@ class AlbwRuntimeHooks {
     [[nodiscard]] bool HandlesPc(uint32_t pc) const noexcept {
         return pc == kFrustumHookPc || pc == kCameraZoomHookPc ||
                pc == kMenuActionHookPc || pc == kMenuActionResumePc ||
-               pc == kPreloadHookPc || pc == kFieldMapCalcHookPc ||
-               pc == kFieldMapCalcPostBasePc ||
+               pc == kPreloadHookPc || pc == kFlowEventDoneHookPc ||
+               pc == kFieldMapCalcHookPc || pc == kFieldMapCalcPostBasePc ||
                AlbwSafeStringAccelerator::HandlesPc(pc);
     }
 
@@ -580,10 +601,13 @@ class AlbwRuntimeHooks {
         mStats.CameraZoomHookPatched = false;
         mStats.MenuActionHookPatched = false;
         mStats.PreloadHookPatched = false;
+        mStats.FlowEventDoneHookPatched = false;
         mStats.FieldMapCalcHookPatched = false;
         mStats.SafeStringAccelVerified = false;
         mStats.SafeStringAccelPatched = false;
         mSafeStringAccel.NoteStateRestored();
+        mFlowEventDoneVerified = false;
+        mA17Gulley = {};
         mFieldMapCalcOrigPc = 0U;
         mFieldMapBaseCalcPc = 0U;
         mBuild = nullptr;
@@ -640,6 +664,8 @@ class AlbwRuntimeHooks {
         mLastOrigCamAtZ = 0.0F;
         mEdgeShiftBlending = false;
         mWasWallMergeActive = false;
+        mPrevWallMergeActive = false;
+        mWallMergeZoomRecovering = false;
         mWasTitleOverworld = false;
         mTitleLastWorld = -1;
         mTitleLastArea = -1;
@@ -702,6 +728,8 @@ class AlbwRuntimeHooks {
         PatchSlotIfMatched(memory, mBuild->BorderPreloadTriggerVtableSlot,
                            mBuild->BorderPreloadTriggerCalcOrigPc, kPreloadHookPc,
                            true, mStats.PreloadHookPatched);
+        PatchFlowEventDoneHook(memory);
+        ReconcileA17GulleyState(memory);
         PatchFieldMapCalcHook(memory);
         mSafeStringAccel.SyncPatches(memory, *mBuild, &mStats.PatchWrites);
         mStats.SafeStringAccelVerified = mSafeStringAccel.IsVerified();
@@ -790,6 +818,9 @@ class AlbwRuntimeHooks {
         }
         if (pc == kPreloadHookPc) {
             return ExecutePreloadHook(state, memory, nextPc);
+        }
+        if (pc == kFlowEventDoneHookPc) {
+            return ExecuteFlowEventDoneHook(state, memory, nextPc);
         }
         if (pc == kFieldMapCalcHookPc) {
             return ExecuteFieldMapCalcHook(state, memory, nextPc);
@@ -2515,6 +2546,7 @@ class AlbwRuntimeHooks {
         snapshot.PlayerValid = true;
         snapshot.CanFastTravel = ReadCanFastTravel(memory, ctx);
         snapshot.EventActive = IsCutsceneOrEventActive(memory) || IsSpecialCameraActive(memory);
+        snapshot.ScreenFadeAlpha = ReadScreenFadeAlpha(memory);
         uint32_t stageMgr = 0U;
         if (ReadU32(memory, mBuild->StageMgrStaticPtr, stageMgr) && IsValidHeapPtr(stageMgr)) {
             uint8_t world = 0U;
@@ -3384,6 +3416,261 @@ class AlbwRuntimeHooks {
     }
 
     template <typename Memory>
+    [[nodiscard]] float ReadScreenFadeAlpha(Memory& memory) const noexcept {
+        uint32_t eventMgr = 0U;
+        if (!ReadU32(memory, mBuild->EventMgrStaticPtr, eventMgr) || !IsValidHeapPtr(eventMgr)) {
+            return 0.0F;
+        }
+        float maxAlpha = 0.0F;
+        for (uint32_t i = 0U; i < kEventMgrSlotCount; ++i) {
+            uint32_t slot = 0U;
+            if (!ReadU32(memory, eventMgr + kEventMgrSlotsOffset + i * 4U, slot) ||
+                !IsValidHeapPtr(slot)) {
+                continue;
+            }
+            uint8_t state = 0U;
+            if (!ReadU8(memory, slot + kEventSlotActiveFlagOffset, state) || state == 0U) {
+                continue;
+            }
+            if (state == 2U) {
+                return 1.0F;
+            }
+            if (state == 1U || state == 3U) {
+                uint32_t raw = 0U;
+                if (ReadU32(memory, slot + kEventSlotFadeAlphaOffset, raw)) {
+                    const float a = std::bit_cast<float>(raw);
+                    if (std::isfinite(a) && a > 0.0F) {
+                        // Every ALBW fader draw routine clamps mAlpha * 2.0 to [0, 1].
+                        maxAlpha = std::max(maxAlpha, std::clamp(a * 2.0F, 0.0F, 1.0F));
+                    }
+                }
+            }
+        }
+        return maxAlpha;
+    }
+
+    template <typename Memory>
+    void PatchFlowEventDoneHook(Memory& memory) noexcept {
+        if (mBuild == nullptr || mBuild->FlowRunnerIsEventDoneVtableSlot == 0U ||
+            mBuild->FlowRunnerIsEventDoneOrigPc == 0U || mBuild->RailMgrStaticPtr == 0U) {
+            return;
+        }
+        if (!mFlowEventDoneVerified) {
+            static constexpr std::array<uint32_t, 8> kFlowEventDonePrologue{{
+                0xE92D4070U, 0xE1A04000U, 0xE59000F0U, 0xE24DD008U,
+                0xE3A05000U, 0xE1D010BAU, 0xE3510033U, 0x379FF101U,
+            }};
+            for (size_t i = 0U; i < kFlowEventDonePrologue.size(); ++i) {
+                uint32_t word = 0U;
+                if (!ReadU32(memory,
+                             mBuild->FlowRunnerIsEventDoneOrigPc + static_cast<uint32_t>(i) * 4U,
+                             word) ||
+                    word != kFlowEventDonePrologue[i]) {
+                    return;
+                }
+            }
+            mFlowEventDoneVerified = true;
+        }
+        PatchSlotIfMatched(memory, mBuild->FlowRunnerIsEventDoneVtableSlot,
+                           mBuild->FlowRunnerIsEventDoneOrigPc, kFlowEventDoneHookPc,
+                           true, mStats.FlowEventDoneHookPatched);
+    }
+
+    template <typename Memory>
+    void RestoreA17GulleyNodeAndRail7(Memory& memory) noexcept {
+        if (mA17Gulley.NodePatched && IsValidHeapPtr(mA17Gulley.NodePtr)) {
+            (void)WriteHostU32(memory, mA17Gulley.NodePtr + 4U, mA17Gulley.OrigParam);
+            (void)WriteHostU16(memory, mA17Gulley.NodePtr + 10U, mA17Gulley.OrigCmd);
+        }
+        mA17Gulley.NodePatched = false;
+        if (mA17Gulley.Rail7Patched && IsValidHeapPtr(mA17Gulley.Rail7Pt0XAddr)) {
+            (void)WriteHostU32(memory, mA17Gulley.Rail7Pt0XAddr, mA17Gulley.OrigRail7Pt0XRaw);
+        }
+        mA17Gulley.Rail7Patched = false;
+    }
+
+    template <typename Memory>
+    void RestoreA17GulleyAll(Memory& memory) noexcept {
+        RestoreA17GulleyNodeAndRail7(memory);
+        if (mA17Gulley.Rail8Patched && IsValidHeapPtr(mA17Gulley.Rail8Pt1XAddr)) {
+            (void)WriteHostU32(memory, mA17Gulley.Rail8Pt1XAddr, mA17Gulley.OrigRail8Pt1XRaw);
+        }
+        mA17Gulley = {};
+    }
+
+    template <typename Memory>
+    void ReconcileA17GulleyState(Memory& memory) noexcept {
+        if (mA17Gulley.State == A17GulleyState::Phase::Idle) {
+            return;
+        }
+        int8_t world = -1;
+        int32_t area = -1;
+        const bool inA17 = ReadStageWorld(memory, world, &area) && (world == 0) && (area == 17);
+        if (!inA17) {
+            RestoreA17GulleyAll(memory);
+            return;
+        }
+        if (mA17Gulley.State == A17GulleyState::Phase::RestoringRail8 &&
+            !IsCutsceneOrEventActive(memory)) {
+            RestoreA17GulleyAll(memory);
+        }
+    }
+
+    // Intercepts FlowRunner::isEventDone (vtable[7]) during FieldLight_A17's
+    // "Not that way, silly!" Gulley warning (FieldLight_1B_BlackSmithKid_Act1_03).
+    // Vanilla waits 45 frames with Gulley frozen at (-26, 0, 26) then teleports
+    // him in 1 frame to Rail 8 pt 1 (-29, 0, 29.5) -- visibly popping him out on
+    // 16:9 / Far / Very Far. Rewriting the 45-frame wait node (cmd=15, param=45)
+    // to a native reverse rail-walk (cmd=8, param=0x00250107) with Rail 7 pt 0
+    // and Rail 8 pt 1 extended cleanly past the current viewport's left edge lets
+    // Gulley smoothly turn and jog completely off-screen before teleporting, with
+    // zero camera zoom-in override and full restoration afterward.
+    template <typename GuestState, typename Memory>
+    bool ExecuteFlowEventDoneHook(GuestState& state, Memory& memory, uint32_t* nextPc) noexcept {
+        const uint32_t origPc = mBuild->FlowRunnerIsEventDoneOrigPc;
+        const auto branchOrig = [&]() noexcept -> bool {
+            state.r[15] = origPc;
+            if (nextPc != nullptr) {
+                *nextPc = origPc;
+            }
+            return true;
+        };
+
+        int8_t world = -1;
+        int32_t area = -1;
+        if (!ReadStageWorld(memory, world, &area) || world != 0 || area != 17) {
+            if (mA17Gulley.State != A17GulleyState::Phase::Idle) {
+                RestoreA17GulleyAll(memory);
+            }
+            return branchOrig();
+        }
+
+        const uint32_t flowRunner = state.r[0];
+        uint32_t nodePtr = 0U;
+        if (!IsValidHeapPtr(flowRunner) ||
+            !ReadU32(memory, flowRunner + kFlowRunnerNodePtrOffset, nodePtr) ||
+            !IsValidHeapPtr(nodePtr)) {
+            return branchOrig();
+        }
+
+        uint8_t nodeType = 0U;
+        uint32_t param = 0U;
+        uint16_t cmd = 0U;
+        if (!ReadU8(memory, nodePtr + 0U, nodeType) ||
+            !ReadU32(memory, nodePtr + 4U, param) ||
+            !ReadU16(memory, nodePtr + 10U, cmd)) {
+            return branchOrig();
+        }
+
+        if (mA17Gulley.State == A17GulleyState::Phase::RestoringRail8) {
+            if (!(nodeType == 3U && cmd == 10U && param == 0x25010008U) ||
+                ++mA17Gulley.PostWalkFrames > 16U) {
+                RestoreA17GulleyAll(memory);
+            }
+            return branchOrig();
+        }
+
+        if (mA17Gulley.State == A17GulleyState::Phase::Walking) {
+            if (nodePtr != mA17Gulley.NodePtr ||
+                ++mA17Gulley.WalkFrames >= kA17GulleyWalkMaxFrames) {
+                RestoreA17GulleyNodeAndRail7(memory);
+                mA17Gulley.State = A17GulleyState::Phase::RestoringRail8;
+                mA17Gulley.PostWalkFrames = 0U;
+            }
+            return branchOrig();
+        }
+
+        if (nodeType == 3U && cmd == 8U && param == 0x01250007U) {
+            mA17Gulley.State = A17GulleyState::Phase::Armed;
+            return branchOrig();
+        }
+
+        if (mA17Gulley.State == A17GulleyState::Phase::Armed &&
+            nodeType == 3U && cmd == 15U && param == 45U) {
+            auto readRailPointXAddr = [&](uint32_t railIdx, uint32_t ptIdx,
+                                          float expX, float expY, float expZ,
+                                          uint32_t& outXAddr, uint32_t& outOrigXRaw) noexcept -> bool {
+                uint32_t railMgr = 0U;
+                uint32_t inner = 0U;
+                uint32_t railCount = 0U;
+                uint32_t railsArray = 0U;
+                uint32_t railPtr = 0U;
+                uint32_t ptCount = 0U;
+                uint32_t ptsArray = 0U;
+                uint32_t ptPtr = 0U;
+                if (!ReadU32(memory, mBuild->RailMgrStaticPtr, railMgr) || !IsValidHeapPtr(railMgr) ||
+                    !ReadU32(memory, railMgr + kRailMgrInnerOffset, inner) || !IsValidHeapPtr(inner) ||
+                    !ReadU32(memory, inner + kRailMgrArrayOffset + 0U, railCount) || railCount <= railIdx ||
+                    !ReadU32(memory, inner + kRailMgrArrayOffset + 8U, railsArray) || !IsValidHeapPtr(railsArray) ||
+                    !ReadU32(memory, railsArray + railIdx * 4U, railPtr) || !IsValidHeapPtr(railPtr) ||
+                    !ReadU32(memory, railPtr + kRailPointCountOffset, ptCount) || ptCount != 2U ||
+                    !ReadU32(memory, railPtr + kRailPointsPtrOffset, ptsArray) || !IsValidHeapPtr(ptsArray) ||
+                    !ReadU32(memory, ptsArray + ptIdx * 4U, ptPtr) || !IsValidHeapPtr(ptPtr)) {
+                    return false;
+                }
+                uint32_t rxRaw = 0U, ryRaw = 0U, rzRaw = 0U;
+                if (!ReadU32(memory, ptPtr + kRailPointPosXOffset, rxRaw) ||
+                    !ReadU32(memory, ptPtr + kRailPointPosYOffset, ryRaw) ||
+                    !ReadU32(memory, ptPtr + kRailPointPosZOffset, rzRaw)) {
+                    return false;
+                }
+                const float rx = std::bit_cast<float>(rxRaw);
+                const float ry = std::bit_cast<float>(ryRaw);
+                const float rz = std::bit_cast<float>(rzRaw);
+                if (!std::isfinite(rx) || !std::isfinite(ry) || !std::isfinite(rz) ||
+                    std::fabs(rx - expX) > 0.5F || std::fabs(ry - expY) > 0.5F ||
+                    std::fabs(rz - expZ) > 0.5F) {
+                    return false;
+                }
+                outXAddr = ptPtr + kRailPointPosXOffset;
+                outOrigXRaw = rxRaw;
+                return true;
+            };
+
+            uint32_t r7Pt0XAddr = 0U, r7Pt0XRaw = 0U;
+            uint32_t r7Pt1XAddr = 0U, r7Pt1XRaw = 0U;
+            uint32_t r8Pt0XAddr = 0U, r8Pt0XRaw = 0U;
+            uint32_t r8Pt1XAddr = 0U, r8Pt1XRaw = 0U;
+            if (readRailPointXAddr(7U, 0U, -27.0F, 0.0F, 26.0F, r7Pt0XAddr, r7Pt0XRaw) &&
+                readRailPointXAddr(7U, 1U, -26.0F, 0.0F, 26.0F, r7Pt1XAddr, r7Pt1XRaw) &&
+                readRailPointXAddr(8U, 0U, -28.0F, 0.0F, 29.5F, r8Pt0XAddr, r8Pt0XRaw) &&
+                readRailPointXAddr(8U, 1U, -29.0F, 0.0F, 29.5F, r8Pt1XAddr, r8Pt1XRaw)) {
+                const float effZoom = std::clamp(mActiveTargetZoom, 0.55F, 1.25F);
+                const float leftEdgeX = std::max(-32.0F, -14.5F - 12.6F / effZoom);
+                const float exitTargetX = std::min(-29.5F, leftEdgeX - 2.5F);
+                const float rail8TargetX = std::min(-29.0F, exitTargetX);
+                const uint32_t exitTargetRaw = std::bit_cast<uint32_t>(exitTargetX);
+                const uint32_t rail8TargetRaw = std::bit_cast<uint32_t>(rail8TargetX);
+
+                mA17Gulley.NodePtr = nodePtr;
+                mA17Gulley.OrigParam = param;
+                mA17Gulley.OrigCmd = cmd;
+                mA17Gulley.Rail7Pt0XAddr = r7Pt0XAddr;
+                mA17Gulley.OrigRail7Pt0XRaw = r7Pt0XRaw;
+                mA17Gulley.Rail8Pt1XAddr = r8Pt1XAddr;
+                mA17Gulley.OrigRail8Pt1XRaw = r8Pt1XRaw;
+
+                const bool okR7 = WriteHostU32(memory, r7Pt0XAddr, exitTargetRaw);
+                mA17Gulley.Rail7Patched = okR7;
+                const bool okR8 = okR7 && WriteHostU32(memory, r8Pt1XAddr, rail8TargetRaw);
+                mA17Gulley.Rail8Patched = okR8;
+                const bool okNode = okR8 &&
+                                    WriteHostU32(memory, nodePtr + 4U, 0x00250107U) &&
+                                    WriteHostU16(memory, nodePtr + 10U, 8U);
+                mA17Gulley.NodePatched = okNode;
+                if (okNode) {
+                    mA17Gulley.State = A17GulleyState::Phase::Walking;
+                    mA17Gulley.WalkFrames = 0U;
+                    ++mStats.A17GulleyWalkRedirects;
+                } else {
+                    RestoreA17GulleyAll(memory);
+                }
+            }
+        }
+        return branchOrig();
+    }
+
+    template <typename Memory>
     [[nodiscard]] bool IsSpecialCameraActive(Memory& memory) const noexcept {
         uint32_t cameraMgr = 0U;
         uint32_t gameCamera = 0U;
@@ -3417,8 +3704,8 @@ class AlbwRuntimeHooks {
     }
 
     template <typename Memory>
-    [[nodiscard]] bool ReadOverworldStageWorld(Memory& memory, int8_t& outWorld,
-                                               int32_t* outAreaId = nullptr) const noexcept {
+    [[nodiscard]] bool ReadStageWorld(Memory& memory, int8_t& outWorld,
+                                      int32_t* outAreaId = nullptr) const noexcept {
         uint32_t stageMgr = 0U;
         if (!ReadU32(memory, mBuild->StageMgrStaticPtr, stageMgr) || !IsValidHeapPtr(stageMgr)) {
             return false;
@@ -3427,11 +3714,7 @@ class AlbwRuntimeHooks {
         if (!ReadU8(memory, stageMgr + kStageMgrWorldOffset, worldByte)) {
             return false;
         }
-        const auto world = static_cast<int8_t>(worldByte);
-        if (!AlbwIsOverworld(world)) {
-            return false;
-        }
-        outWorld = world;
+        outWorld = static_cast<int8_t>(worldByte);
         if (outAreaId != nullptr) {
             int32_t area = -1;
             if (ReadS32(memory, stageMgr + kStageMgrAreaOffset, area)) {
@@ -3440,6 +3723,17 @@ class AlbwRuntimeHooks {
                 *outAreaId = -1;
             }
         }
+        return true;
+    }
+
+    template <typename Memory>
+    [[nodiscard]] bool ReadOverworldStageWorld(Memory& memory, int8_t& outWorld,
+                                               int32_t* outAreaId = nullptr) const noexcept {
+        int8_t world = -1;
+        if (!ReadStageWorld(memory, world, outAreaId) || !AlbwIsOverworld(world)) {
+            return false;
+        }
+        outWorld = world;
         return true;
     }
 
@@ -3608,9 +3902,12 @@ class AlbwRuntimeHooks {
         const bool inTitleOrMenu = !playerCtxOk || IsTitleFileSelectOrDemo(memory);
         const bool hardResetToNative =
             IsDedicatedDemoWorld(memory) || IsOctoballDerbyStage(memory);
-        int8_t overworldWorld = -1;
-        int32_t overworldArea = -1;
-        const bool isOverworldStage = ReadOverworldStageWorld(memory, overworldWorld, &overworldArea);
+        int8_t stageWorld = -1;
+        int32_t stageArea = -1;
+        const bool haveStageWorld = ReadStageWorld(memory, stageWorld, &stageArea);
+        const bool isOverworldStage = haveStageWorld && AlbwIsOverworld(stageWorld);
+        const int8_t overworldWorld = isOverworldStage ? stageWorld : int8_t{-1};
+        int32_t overworldArea = isOverworldStage ? stageArea : -1;
         // Title Screen, File Select, and Intro flyovers always stay at native
         // 5:3-equivalent framing (1.067x on 16:9) with zero zoom-out so scripted
         // flyovers never expose unloaded neighbouring terrain.
@@ -3621,6 +3918,15 @@ class AlbwRuntimeHooks {
             (std::isfinite(mActiveTargetZoom) && mActiveTargetZoom > 0.1F)
                 ? mActiveTargetZoom
                 : 1.0F;
+        // Small house/shop interiors (IndoorLight=2, IndoorDark=3) end their
+        // southern wall occluder just below the native vertical frustum, so
+        // Very Far (0.70x) exposes a black void strip below the south wall where
+        // Link peeks out on doorway exits. Flooring indoors to 0.80x keeps the
+        // south wall past the screen bottom while leaving Far/Normal/Close exact.
+        if (!autoResetToNormal && !isOverworldStage && haveStageWorld &&
+            (stageWorld == 2 || stageWorld == 3) && safeZoom < kIndoorMinCameraZoom) {
+            safeZoom = kIndoorMinCameraZoom;
+        }
         // Constant-zoom rigid edge clamping + ALBW-pan-driven cross-border
         // transitions for ALL gameplay view distances (Normal, Far, Very Far,
         // custom float zoom) across Hyrule and Lorule:
@@ -3641,10 +3947,19 @@ class AlbwRuntimeHooks {
         //     the tile rather than pumping at borders).
         const float edgeMinZoom = mWidescreenFrustumEnabled ? kEdgeMinWidescreenZoom : 1.00F;
         const bool wallMergeActive = IsWallMergeActive(memory, camera);
+        if (autoResetToNormal) {
+            mPrevWallMergeActive = false;
+            mWallMergeZoomRecovering = false;
+        } else if (wallMergeActive) {
+            mPrevWallMergeActive = true;
+            mWallMergeZoomRecovering = false;
+        } else if (mPrevWallMergeActive) {
+            mPrevWallMergeActive = false;
+            mWallMergeZoomRecovering = true;
+        }
         bool nonStandardOverworldCam = wallMergeActive;
         bool allowRigidShift = !autoResetToNormal && isOverworldStage && !nonStandardOverworldCam;
         bool elevatedZoneActive = false;
-        bool a17GentleZoomIn = false;
         bool regionGlideActive = false;
         bool titleRegionCutSnap = false;
         float targetShiftX = 0.0F;
@@ -4293,26 +4608,7 @@ class AlbwRuntimeHooks {
                             return false;
                         };
 
-                        // During scripted cutscene events on FieldLight_A17 (64x64 Hyrule
-                        // Castle courtyard, e.g. Gulley's "Not that way, silly!" warning),
-                        // gently frame at least at native 1.00x (16:9) so scripted actors
-                        // that halt and despawn just past the native 3DS 5:3 left/right
-                        // edge exit cleanly off-screen during the camera pan instead of
-                        // standing motionless at the edge and popping out in 1 frame.
-                        // Normal gameplay and Close/Very Close stay completely untouched.
-                        constexpr float kFieldLightA17CutsceneMinZoom = 1.00F;
-                        const bool a17CutsceneZoomFloor =
-                            allowRigidShift && (overworldWorld == 0) &&
-                            (resolvedArea == 17) && cutsceneEventActive;
-                        const float baseRequestedZoom =
-                            (a17CutsceneZoomFloor && safeZoom < kFieldLightA17CutsceneMinZoom)
-                                ? kFieldLightA17CutsceneMinZoom
-                                : safeZoom;
-                        safeZoom = baseRequestedZoom;
-                        a17GentleZoomIn =
-                            a17CutsceneZoomFloor &&
-                            (mSmoothDistScale > 0.1F) &&
-                            !exceedsAtClamped(1.0F / mSmoothDistScale);
+                        const float baseRequestedZoom = safeZoom;
 
                         // Only solve zoom when rigid clamping physically cannot
                         // contain the frustum inside solid geometry. During
@@ -4558,14 +4854,13 @@ class AlbwRuntimeHooks {
                             float nextScale = mSmoothDistScale;
                             bool zoomClampedForNative = false;
                             if (!(elevatedZoneActive && std::fabs(diff) < 0.012F)) {
-                                constexpr float kA17CutsceneZoomInAlpha = 0.10F;
+                                const float zoomOutAlpha =
+                                    mWallMergeZoomRecovering ? kWallMergeZoomOutAlpha
+                                                             : kCameraZoomSmoothOutAlpha;
                                 const float alpha =
                                     elevatedZoneActive
-                                        ? ((diff < 0.0F) ? 0.24F : kCameraZoomSmoothOutAlpha)
-                                        : ((diff < 0.0F)
-                                               ? (a17GentleZoomIn ? kA17CutsceneZoomInAlpha
-                                                                  : kCameraZoomSmoothInAlpha)
-                                               : kCameraZoomSmoothOutAlpha);
+                                        ? ((diff < 0.0F) ? 0.24F : zoomOutAlpha)
+                                        : ((diff < 0.0F) ? kCameraZoomSmoothInAlpha : zoomOutAlpha);
                                 nextScale += diff * alpha;
                                 if (std::fabs(targetDistScalePreview - nextScale) < kCameraZoomSnapEpsilon) {
                                     nextScale = targetDistScalePreview;
@@ -5191,12 +5486,7 @@ class AlbwRuntimeHooks {
                                                                      frameZoom, destX, destZ);
                                                 }
                                             } else if (hasSteadyDest) {
-                                                const float effReturnZoom =
-                                                    a17CutsceneZoomFloor
-                                                        ? std::max(panReturnCam->SafeZoom,
-                                                                   kFieldLightA17CutsceneMinZoom)
-                                                        : panReturnCam->SafeZoom;
-                                                const float endScale = 1.0F / effReturnZoom;
+                                                const float endScale = 1.0F / panReturnCam->SafeZoom;
                                                 const float panScale = computeLinearEffSpanScale(
                                                     mNativePan.StartNativeSpan,
                                                     mNativePan.StartDistScale,
@@ -5438,11 +5728,7 @@ class AlbwRuntimeHooks {
                                         zProg = std::max(zProg, mZoomTransition.MaxP);
                                         mZoomTransition.MaxP = zProg;
 
-                                        const float effZDestZoom =
-                                            a17CutsceneZoomFloor
-                                                ? std::max(zDest.SafeZoom, kFieldLightA17CutsceneMinZoom)
-                                                : zDest.SafeZoom;
-                                        const float endScale = 1.0F / effZDestZoom;
+                                        const float endScale = 1.0F / zDest.SafeZoom;
                                         float panScale =
                                             mZoomTransition.StartDistScale +
                                             (endScale - mZoomTransition.StartDistScale) * zProg;
@@ -5756,29 +6042,35 @@ class AlbwRuntimeHooks {
             mSmoothEdgeShiftX = allowRigidShift ? targetShiftX : 0.0F;
             mSmoothEdgeShiftZ = allowRigidShift ? targetShiftZ : 0.0F;
             mEdgeShiftBlending = false;
+            mWallMergeZoomRecovering = false;
             if (!inTitleOrMenu) {
                 mCameraZoomSnapNextGameplay = false;
             }
         } else {
             if (directDistScaleApply) {
                 mSmoothDistScale = appliedDistScale;
+                if (std::fabs(targetDistScale - mSmoothDistScale) < kCameraZoomSnapEpsilon) {
+                    mWallMergeZoomRecovering = false;
+                }
             } else {
                 const float diff = targetDistScale - mSmoothDistScale;
                 if (elevatedZoneActive && std::fabs(diff) < 0.012F) {
                     // Deadband on elevated VR stages prevents micro-pumping over
                     // Death Mountain stairs and ledges.
                 } else {
-                    constexpr float kA17CutsceneZoomInAlpha = 0.10F;
+                    const float zoomOutAlpha =
+                        mWallMergeZoomRecovering ? kWallMergeZoomOutAlpha
+                                                 : kCameraZoomSmoothOutAlpha;
                     const float smoothAlpha =
                         elevatedZoneActive
-                            ? ((diff < 0.0F) ? 0.24F : kCameraZoomSmoothOutAlpha)
-                            : ((diff < 0.0F)
-                                   ? (a17GentleZoomIn ? kA17CutsceneZoomInAlpha
-                                                      : kCameraZoomSmoothInAlpha)
-                                   : kCameraZoomSmoothOutAlpha);
+                            ? ((diff < 0.0F) ? 0.24F : zoomOutAlpha)
+                            : ((diff < 0.0F) ? kCameraZoomSmoothInAlpha : zoomOutAlpha);
                     mSmoothDistScale += diff * smoothAlpha;
                     if (std::fabs(targetDistScale - mSmoothDistScale) < kCameraZoomSnapEpsilon) {
                         mSmoothDistScale = targetDistScale;
+                        mWallMergeZoomRecovering = false;
+                    } else if (diff <= 0.0F) {
+                        mWallMergeZoomRecovering = false;
                     }
                 }
             }
@@ -6645,7 +6937,27 @@ class AlbwRuntimeHooks {
     float mLastOrigCamAtZ = 0.0F;
     bool mEdgeShiftBlending = false;
     bool mWasWallMergeActive = false;
+    bool mPrevWallMergeActive = false;
+    bool mWallMergeZoomRecovering = false;
     bool mWasTitleOverworld = false;
+    bool mFlowEventDoneVerified = false;
+    struct A17GulleyState {
+        enum class Phase : uint8_t { Idle = 0, Armed = 1, Walking = 2, RestoringRail8 = 3 };
+        Phase State = Phase::Idle;
+        uint32_t NodePtr = 0U;
+        uint32_t OrigParam = 0U;
+        uint16_t OrigCmd = 0U;
+        bool NodePatched = false;
+        uint32_t Rail7Pt0XAddr = 0U;
+        uint32_t OrigRail7Pt0XRaw = 0U;
+        bool Rail7Patched = false;
+        uint32_t Rail8Pt1XAddr = 0U;
+        uint32_t OrigRail8Pt1XRaw = 0U;
+        bool Rail8Patched = false;
+        uint32_t WalkFrames = 0U;
+        uint32_t PostWalkFrames = 0U;
+    };
+    A17GulleyState mA17Gulley{};
     int8_t mTitleLastWorld = -1;
     int32_t mTitleLastArea = -1;
     bool mInvincibleWasApplied = false;

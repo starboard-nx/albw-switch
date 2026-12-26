@@ -144,6 +144,9 @@ struct AlbwGuestSnapshot {
     bool MotherMaiamaiMet = false;
     bool MasterOreSeen = false;
     uint8_t Region = 0U;
+    // Active screen fade opacity [0.0 = clear, 1.0 = fully faded out] read from
+    // ALBW's FaderMgr slots (matching ALBW's min(mAlpha * 2.0, 1.0) draw curve).
+    float ScreenFadeAlpha = 0.0F;
 
     [[nodiscard]] constexpr bool Owns(uint8_t item) const noexcept {
         return item < Inventory.size() && Inventory[item] != 0U;

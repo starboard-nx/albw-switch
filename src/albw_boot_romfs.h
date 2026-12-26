@@ -2,23 +2,25 @@
 
 // RAM-tiered virtual RomFS boot preload for The Legend of Zelda: A Link Between Worlds.
 //
-// Reads ALBW's hot non-streaming RomFS assets (shaders, environment tables, Link
-// animations, ActorProfile/ActorCommon, all 16 UI/HUD Lyt_*.arc archives, regional
-// RegionBoot.szs, core Field/Indoor/Cave common BCHs, PlayerItem, World/Sound/Jack.bcsar,
-// all 334 World/Byaml configs, GetItem icons, localized text/UI directories, Hyrule
-// overworld FieldLight*.szs, IndoorLight*.szs, early dungeons + maps/common BCHs,
-// CaveLight*.szs, and short fanfare/jingle streams <= 512 KiB) sequentially once at
-// RomFS mount time (sorted by ascending base RomFS byte offset for minimal Switch
-// microSD seeks) into CtrLayeredRomFs static memory extents so live gameplay, area
-// crossings, menu opens, and SFX/dialog loads hit RAM instead of blocking on Switch
-// microSD reads.
+// Reads ALBW's tiny boot-critical non-streaming RomFS prefix (shaders,
+// environment tables, Link animations, ActorProfile/ActorCommon, all 16 UI/HUD
+// Lyt_*.arc archives, regional RegionBoot.szs, core Field/Indoor/Cave common
+// BCHs, PlayerItem, all 334 World/Byaml configs, GetItem icons, and top
+// overworld hotspot archives up to a fast 12-24 MiB cap) sequentially once at
+// RomFS mount time (sorted by ascending base RomFS byte offset for minimal
+// Switch microSD seeks) into CtrLayeredRomFs static memory extents.
+//
+// Keeping the synchronous mount-time preload bounded to <= 24 MiB keeps
+// Switch `manifest_loaded -> process_image_mounted` fast (~350-450 ms instead
+// of ~2.85 s for a 128 MiB synchronous sweep), while CtrRomFsBlockCache warms
+// heavier archives (World/Sound/Jack.bcsar, remaining Field/Indoor/Dungeon
+// .szs files, and regional text archives) dynamically in RAM during gameplay.
 //
 // Budget tiers scale automatically with effective Switch heap capacity via
-// Fast::Deko3d::MemoryPolicy::EffectiveRamBytes so constrained Album applet sessions
-// (~380-440 MiB heap) and 1.5 GiB emulator heaps never OOM while full Switch
-// Title-Override sessions (~3.2 GiB heap) keep 128 MiB of hot RomFS assets resident
-// in RAM while preserving generous headroom alongside ALBW's 1152 MiB 4K texture
-// cache budget.
+// Fast::Deko3d::MemoryPolicy::EffectiveRamBytes so constrained Album applet
+// sessions (~380-440 MiB heap) never OOM while full Switch Title-Override
+// sessions stay fast to boot with generous RAM headroom alongside ALBW's
+// 1152 MiB 4K texture cache budget.
 //
 // Savestates remain 100% compatible across all RAM tiers because every preloaded
 // file preserves its exact unmodified base RomFS byte size and payload, and user
@@ -45,25 +47,18 @@ inline constexpr uint64_t kAlbwPreloadMediumRamThresholdBytes = 1408ULL << 20;
 inline constexpr uint64_t kAlbwPreloadFullRamThresholdBytes =
     Fast::Deko3d::MemoryPolicy::kFullRamBytes;
 
-// Per-tier RomFS RAM preload caps:
-//   - Applet (<768 MiB non-zero):  16 MiB (shaders, env, LinkAnm2, ActorProfile,
-//                                          ActorCommon, all 16 Lyt_*.arc, RegionBoot,
-//                                          core Field/Indoor/Cave common BCHs,
-//                                          PlayerItem, partial World/Byaml)
-//   - Lean (768..1407 MiB / 0):    32 MiB (+ all 334 World/Byaml, GetItem, all
-//                                          localized text/UI dirs, priority overworld)
-//   - Medium (1408..2559 MiB):     48 MiB (Stage 1 + World/Sound/Jack.bcsar 28.03 MiB
-//                                          + World/Byaml)
-//   - Full (>=2560 MiB):          128 MiB (+ all localized text/UI dirs, all 45
-//                                          FieldLight*.szs, all 21 IndoorLight*.szs,
-//                                          all 21 short jingles <= 512 KiB, early
-//                                          dungeons Castle/East/Hera + maps/common BCHs,
-//                                          and CaveLight*.szs; keeps ample free headroom
-//                                          alongside ALBW's 1152 MiB 4K texture budget)
-inline constexpr uint64_t kAlbwRomFsPreloadBudgetAppletBytes = 16ULL * 1024ULL * 1024ULL;
-inline constexpr uint64_t kAlbwRomFsPreloadBudgetLeanBytes   = 32ULL * 1024ULL * 1024ULL;
-inline constexpr uint64_t kAlbwRomFsPreloadBudgetMediumBytes = 48ULL * 1024ULL * 1024ULL;
-inline constexpr uint64_t kAlbwRomFsPreloadBudgetFullBytes   = 128ULL * 1024ULL * 1024ULL;
+// Per-tier synchronous boot RomFS RAM preload caps (bounded <= 24 MiB so
+// Switch microSD mount stays fast; heavier archives cache via CtrRomFsBlockCache):
+//   - Applet (<768 MiB non-zero):  12 MiB (boot-critical shaders, env, ActorProfile,
+//                                          ActorCommon, RegionBoot, common BCHs, LinkAnm2)
+//   - Lean (768..1407 MiB / 0):    16 MiB (100% of Stage 1 core + all 16 Lyt_*.arc: 15.07 MiB)
+//   - Medium (1408..2559 MiB):     20 MiB (Stage 1 + all 334 World/Byaml: 19.99 MiB)
+//   - Full (>=2560 MiB):           24 MiB (Stage 1 + all 334 World/Byaml + World/GetItem
+//                                          + top priority Hyrule hotspot archives)
+inline constexpr uint64_t kAlbwRomFsPreloadBudgetAppletBytes = 12ULL * 1024ULL * 1024ULL;
+inline constexpr uint64_t kAlbwRomFsPreloadBudgetLeanBytes   = 16ULL * 1024ULL * 1024ULL;
+inline constexpr uint64_t kAlbwRomFsPreloadBudgetMediumBytes = 20ULL * 1024ULL * 1024ULL;
+inline constexpr uint64_t kAlbwRomFsPreloadBudgetFullBytes   = 24ULL * 1024ULL * 1024ULL;
 
 // Single-file safety caps:
 //   - Regular stage/UI/course archives: 4 MiB (largest IndoorLight is 2.79 MiB,
@@ -298,8 +293,8 @@ static_assert(
         kAlbwRomFsMaxFileBytes <= kAlbwRomFsPreloadBudgetAppletBytes &&
         kAlbwRomFsPreloadBudgetAppletBytes <= kAlbwRomFsPreloadBudgetLeanBytes &&
         kAlbwRomFsPreloadBudgetLeanBytes <= kAlbwRomFsPreloadBudgetMediumBytes &&
-        kAlbwRomFsMaxSoundArchiveBytes <= kAlbwRomFsPreloadBudgetMediumBytes &&
         kAlbwRomFsPreloadBudgetMediumBytes <= kAlbwRomFsPreloadBudgetFullBytes &&
+        kAlbwRomFsPreloadBudgetFullBytes <= (24ULL << 20) &&
         SelectAlbwRomFsPreloadBudgetBytes(440ULL << 20, 380ULL << 20) ==
             kAlbwRomFsPreloadBudgetAppletBytes &&
         SelectAlbwRomFsPreloadBudgetBytes(1024ULL << 20, 1024ULL << 20) ==
@@ -309,7 +304,7 @@ static_assert(
         SelectAlbwRomFsPreloadBudgetBytes(3189ULL << 20, 3159ULL << 20) ==
             kAlbwRomFsPreloadBudgetFullBytes &&
         SelectAlbwRomFsPreloadBudgetBytes(0U, 0U) == kAlbwRomFsPreloadBudgetLeanBytes,
-    "ALBW boot RomFS preload budgets must scale cleanly across Switch RAM tiers");
+    "ALBW boot RomFS preload budgets must stay fast (<=24 MiB) and scale cleanly across Switch RAM tiers");
 
 struct AlbwRomFsPreloadStats {
     size_t FilesLoaded = 0U;
@@ -405,7 +400,7 @@ inline AlbwRomFsPreloadStats BuildAlbwBootVirtualRomFsFiles(
 
     // Stage 1: Core shaders, environment, LinkAnm2, ActorProfile, ActorCommon,
     // RegionBoot, core Field/Indoor/Cave common BCHs, PlayerItem, and all 16
-    // Archive/Lyt_*.arc UI/HUD layouts (~15.07 MiB; fits 100% in 16 MiB Applet).
+    // Archive/Lyt_*.arc UI/HUD layouts (~15.07 MiB; fits 100% in 16 MiB Lean).
     for (std::string_view path : kAlbwCoreRomFsPaths) {
         enqueuePath(path, kAlbwRomFsMaxFileBytes);
     }
@@ -414,32 +409,33 @@ inline AlbwRomFsPreloadStats BuildAlbwBootVirtualRomFsFiles(
     }
     enqueueArchivePrefix("/Archive/Lyt_");
 
-    // Stage 2a: Primary non-streaming sound bank (World/Sound/Jack.bcsar, 28.03 MiB;
-    // fits cleanly in Medium 48 MiB & Full 128 MiB, gracefully skipped in Applet/Lean).
-    enqueuePath("World/Sound/Jack.bcsar", kAlbwRomFsMaxSoundArchiveBytes);
-    enqueueDir("/World/Sound/", kAlbwRomFsMaxSoundArchiveBytes, "/stream/");
-
-    // Stage 2b: All World/Byaml configs (334 files), GetItem models/icons, and
-    // regional localized text/UI/font directories (excluding Manual/).
+    // Stage 2a: All World/Byaml configs (334 files, ~4.92 MiB -> fits 100% in
+    // 20 MiB Medium) and GetItem models/icons (~1.00 MiB).
     enqueueDir("/World/Byaml/", kAlbwRomFsMaxFileBytes);
     enqueueDir("/World/GetItem/", kAlbwRomFsMaxFileBytes);
-    for (std::string_view langPrefix : kAlbwRegionalLangPrefixes) {
-        enqueueDir(langPrefix, kAlbwRomFsMaxFileBytes, "/Manual/");
-    }
 
-    // Stage 3: High-traffic Hyrule hotspots, then all remaining FieldLight*.szs
-    // and IndoorLight*.szs.
+    // Stage 2b: High-traffic Hyrule hotspots (Kakariko, Hyrule Castle, etc.)
+    // fit into the remaining ~3 MiB of the 24 MiB Full tier before heavier
+    // multi-language text sweeps and sound banks (which stream smoothly via
+    // CtrRomFsBlockCache without adding ~2.3 s to synchronous Switch boot).
     for (std::string_view path : kAlbwPriorityStageRomFsPaths) {
         enqueuePath(path, kAlbwRomFsMaxFileBytes);
     }
+
+    // Stage 3: Regional localized text/UI/font directories (excluding Manual/),
+    // short fanfare/jingle streams (<= 512 KiB), primary sound bank
+    // (World/Sound/Jack.bcsar, 28.03 MiB, included only when an explicit larger
+    // budget is requested), and remaining FieldLight*.szs / IndoorLight*.szs.
+    for (std::string_view langPrefix : kAlbwRegionalLangPrefixes) {
+        enqueueDir(langPrefix, kAlbwRomFsMaxFileBytes, "/Manual/");
+    }
+    enqueueDir("/World/Sound/stream/", kAlbwRomFsMaxShortStreamBytes);
+    enqueuePath("World/Sound/Jack.bcsar", kAlbwRomFsMaxSoundArchiveBytes);
+    enqueueDir("/World/Sound/", kAlbwRomFsMaxSoundArchiveBytes, "/stream/");
     enqueueArchivePrefix("/Archive/FieldLight");
     enqueueArchivePrefix("/Archive/IndoorLight");
 
-    // Stage 4a: Short fanfare/jingle streams (<= 512 KiB; giant looping BGM .bcstm
-    // tracks stay streamed via the async reader).
-    enqueueDir("/World/Sound/stream/", kAlbwRomFsMaxShortStreamBytes);
-
-    // Stage 4b: Early-dungeon common BCHs & map textures, then early dungeons,
+    // Stage 4: Early-dungeon common BCHs & map textures, then early dungeons,
     // Hyrule caves, remaining Course/Layout assets, and Lorule stages up to cap.
     for (std::string_view path : kAlbwEarlyDungeonAuxRomFsPaths) {
         enqueuePath(path, kAlbwRomFsMaxFileBytes);

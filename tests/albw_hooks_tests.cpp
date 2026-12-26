@@ -398,15 +398,21 @@ void TestSignaturesAndRegionDetection() {
                     s.IsRodataAddress(b.PauseMenuVtableSlot) &&
                     s.IsRodataAddress(b.BorderPreloadTriggerVtableSlot) &&
                     s.IsRodataAddress(b.DungeonMapVtable) &&
-                    s.IsRodataAddress(b.CullMgrVtable),
+                    s.IsRodataAddress(b.CullMgrVtable) &&
+                    s.IsRodataAddress(b.ArchiveGetFileSlotA) &&
+                    s.IsRodataAddress(b.ArchiveGetFileSlotB) &&
+                    s.IsRodataAddress(b.FlowRunnerIsEventDoneVtableSlot),
                 "all vtable addresses must lie inside CodeSegmentMap .rodata");
         Require(s.IsTextAddress(b.RenderCameraStereoGetCameraOrigPc) &&
                     s.IsTextAddress(b.LookAtCameraDoUpdateMatrixOrigPc) &&
                     s.IsTextAddress(b.PauseMenuCalcOrigPc) &&
                     s.IsTextAddress(b.BorderPreloadTriggerCalcOrigPc) &&
                     s.IsTextAddress(b.SkipBtnChangeStatePc) &&
-                    b.FieldMapCalcOrigPc != 0U && s.IsTextAddress(b.FieldMapCalcOrigPc),
-                "all callee PCs (including FieldMapCalcOrigPc on all 5 regions) must lie inside CodeSegmentMap .text");
+                    b.FieldMapCalcOrigPc != 0U && s.IsTextAddress(b.FieldMapCalcOrigPc) &&
+                    b.ArchiveGetFilePc != 0U && s.IsTextAddress(b.ArchiveGetFilePc) &&
+                    b.FlowRunnerIsEventDoneOrigPc != 0U &&
+                    s.IsTextAddress(b.FlowRunnerIsEventDoneOrigPc),
+                "all callee PCs (including FieldMap::calc, Archive::getFile, and FlowRunner::isEventDone on all 5 regions) must lie inside CodeSegmentMap .text");
         Require(s.IsDataAddress(b.EventMgrStaticPtr) &&
                     s.IsDataAddress(b.StageMgrStaticPtr) &&
                     s.IsDataAddress(b.PlayerMgrStaticPtr) &&
@@ -414,7 +420,8 @@ void TestSignaturesAndRegionDetection() {
                     s.IsDataAddress(b.UiMgrStaticPtr) &&
                     s.IsDataAddress(b.GameMgrStaticPtr) &&
                     s.IsDataAddress(b.SoundMgrStaticPtr) &&
-                    s.IsDataAddress(b.CullMgrStaticPtr),
+                    s.IsDataAddress(b.CullMgrStaticPtr) &&
+                    s.IsDataAddress(b.RailMgrStaticPtr),
                 "all manager static pointers must lie inside CodeSegmentMap .data");
     }
 
@@ -517,7 +524,7 @@ void TestSignaturesAndRegionDetection() {
         RegisterTitleHooks();
         const auto& defaults = StarboardCtr::GetTitleHooks().DefaultConfigFiles;
         constexpr std::string_view kExpectedPostTune =
-            "look=neutral vib=0.12 cas=0.6 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n";
+            "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n";
         Require(defaults.size() == 1U && defaults[0].Filename == "post_tune" &&
                     defaults[0].Contents == kExpectedPostTune,
                 "RegisterTitleHooks must wire calibrated post_tune into DefaultConfigFiles");
@@ -2225,33 +2232,6 @@ void TestCameraZoomAndAutoReset() {
                     //    verifies zero mid-flight X velocity cliff, monotonic bell-shaped velocity,
                     //    and zero handoff snap.
                     {
-                        auto computeHalfWidth16x9 = [](const ZoomCamOut& c) -> float {
-                            const float fx = c.AtX - c.PosX;
-                            const float fy = c.AtY - c.PosY;
-                            const float fz = c.AtZ - c.PosZ;
-                            const float fLen = std::sqrt(fx * fx + fy * fy + fz * fz);
-                            const float fux = fx / fLen, fuy = fy / fLen, fuz = fz / fLen;
-                            const float rxRaw = -fuz, rzRaw = fux;
-                            const float rLen = std::hypot(rxRaw, rzRaw);
-                            const float rux = rxRaw / rLen, ruz = rzRaw / rLen;
-                            const float ux = -ruz * fuy;
-                            const float uy = ruz * fux - rux * fuz;
-                            const float tanHalfY = std::tan(c.FovyDeg * 0.5F * 3.14159265F / 180.0F);
-                            const float tanHalfX = tanHalfY * (16.0F / 9.0F);
-                            const float planeDy = c.AtY - c.PosY;
-                            float minX = c.AtX, maxX = c.AtX;
-                            for (const float sx : {-1.0F, 1.0F}) {
-                                for (const float sy : {-1.0F, 1.0F}) {
-                                    const float dx = fux + sx * tanHalfX * rux + sy * tanHalfY * ux;
-                                    const float dy = fuy + sy * tanHalfY * uy;
-                                    const float t = planeDy / dy;
-                                    const float hx = c.PosX + t * dx;
-                                    minX = std::min(minX, hx);
-                                    maxX = std::max(maxX, hx);
-                                }
-                            }
-                            return 0.5F * (maxX - minX);
-                        };
                         auto setTargetPose = [&](float px, float py, float pz,
                                                  float ax, float ay, float az,
                                                  float fovDeg, int32_t mode) {
@@ -2606,12 +2586,12 @@ void TestCameraZoomAndAutoReset() {
                                 "Blacksmith Gulley (C6) pan-in/pan-out maintains smooth X:Z ratio with zero frame 3-4 dip/spike");
 
                         // L: FieldLight_A17 Gulley "Not that way, silly!" (C5) clean exit test:
-                        //    At Very Far (0.70x) 16:9, Gulley walks left to 1.457 * W_native
-                        //    (right edge at 1.390 * W_native left of Link) and despawns 8 frames
-                        //    before control returns. Cutscene framing must scroll Gulley completely
-                        //    off the left edge BEFORE despawn and glide smoothly back to Very Far.
-                        float a17GulleyOffscreenMarginW = -999.0F;
-                        float a17CenterMarginW = 999.0F;
+                        //    Preserves the player's chosen Very Far (0.70x) camera distance
+                        //    with zero forced zoom-in/zoom-out pumping, while FlowRunner::isEventDone
+                        //    redirects vanilla's 45-frame freeze-then-pop wait node to an authentic
+                        //    reverse rail-walk cleanly past the left edge for Normal/Far/Very Far.
+                        float a17GulleyOffscreenMarginW = 0.0F;
+                        float a17CenterMarginW = 0.0F;
                         float a17PostDistScale = 0.0F;
                         {
                             AlbwRuntimeHooks gHooks;
@@ -2621,16 +2601,10 @@ void TestCameraZoomAndAutoReset() {
                             sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 0);
                             sim.Mem.PutS32(SyntheticAlbw::kGameCamera + AlbwRuntimeHooks::kGameCameraInterpRemainingOffset, -1);
                             sim.Mem.PutS32(SyntheticAlbw::kGameCamera + AlbwRuntimeHooks::kGameCameraInterpTotalOffset, 0);
-                            sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 0U, 0.0F);
+                            sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 0U, -14.5F);
                             sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 4U, 0.0F);
-                            sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 8U, -6.0F);
+                            sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 8U, 22.0F);
                             gHooks.Update(sim.Mem, wvCfg);
-
-                            // Measure native 3DS 5:3 half-width W_native at Link's camera pose.
-                            const float nativeTanY = std::tan(24.0F * 0.5F * 3.14159265F / 180.0F);
-                            const float camDist = std::hypot(22.0F, 11.5F);
-                            const float wNative = camDist * nativeTanY * (5.0F / 3.0F);
-                            const float gulleyRightEdgeX = 0.0F - 1.390F * wNative;
 
                             // Warm gameplay at Very Far 0.70x.
                             for (int i = 0; i < 12; ++i) {
@@ -2639,7 +2613,8 @@ void TestCameraZoomAndAutoReset() {
                             Require(gHooks.SmoothDistScale() > 1.40F,
                                     "A17 normal gameplay holds full Very Far 0.70x framing");
 
-                            // Start "Not that way, silly!" cutscene: pan left to Gulley (X=0 -> -8, 24f).
+                            // Start "Not that way, silly!" cutscene: pan left to Gulley and pan back
+                            // to Link while preserving Very Far framing with zero forced zoom-in.
                             sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 1);
                             setTargetPose(-8.0F, 22.7F, 5.5F, -8.0F, 0.7F, -6.0F, 24.0F, 0);
                             sim.Mem.PutS32(SyntheticAlbw::kGameCamera + AlbwRuntimeHooks::kGameCameraInterpTotalOffset, 24);
@@ -2653,13 +2628,6 @@ void TestCameraZoomAndAutoReset() {
                                         "A17 Gulley cutscene pan-left is strictly monotonic");
                                 prev = cur;
                             }
-                            // Dialogue hold (15f).
-                            sim.Mem.PutS32(SyntheticAlbw::kGameCamera + AlbwRuntimeHooks::kGameCameraInterpRemainingOffset, -1);
-                            sim.Mem.PutS32(SyntheticAlbw::kGameCamera + AlbwRuntimeHooks::kGameCameraInterpTotalOffset, 0);
-                            for (int h = 0; h < 15; ++h) {
-                                prev = runStep(gHooks, wvCfg, -8.0F, 22.7F, 5.5F, -8.0F, 0.7F, -6.0F, 24.0F);
-                            }
-                            // Pan right back to Link (X=-8 -> 0, 30f).
                             setTargetPose(0.0F, 22.7F, 5.5F, 0.0F, 0.7F, -6.0F, 24.0F, 0);
                             sim.Mem.PutS32(SyntheticAlbw::kGameCamera + AlbwRuntimeHooks::kGameCameraInterpTotalOffset, 30);
                             for (int f = 0; f <= 30; ++f) {
@@ -2672,57 +2640,174 @@ void TestCameraZoomAndAutoReset() {
                                         "A17 Gulley cutscene pan-right back to Link is strictly monotonic");
                                 prev = cur;
                             }
-                            // Hold 8 frames while Gulley despawns (f792 -> f793) before control returns (f801).
-                            sim.Mem.PutS32(SyntheticAlbw::kGameCamera + AlbwRuntimeHooks::kGameCameraInterpRemainingOffset, -1);
-                            sim.Mem.PutS32(SyntheticAlbw::kGameCamera + AlbwRuntimeHooks::kGameCameraInterpTotalOffset, 0);
-                            for (int h = 0; h < 8; ++h) {
-                                const ZoomCamOut cur = runStep(gHooks, wvCfg, 0.0F, 22.7F, 5.5F, 0.0F, 0.7F, -6.0F, 24.0F);
-                                const float halfWCenter16x9 =
-                                    camDist * std::tan(cur.FovyDeg * 0.5F * 3.14159265F / 180.0F) * (16.0F / 9.0F);
-                                const float centerLeftEdgeX = cur.AtX - halfWCenter16x9;
-                                const float centerMarginW = (centerLeftEdgeX - gulleyRightEdgeX) / wNative;
-                                a17CenterMarginW = std::min(a17CenterMarginW, centerMarginW);
-                                const float halfWTopCorner16x9 = computeHalfWidth16x9(cur);
-                                const float topCornerLeftEdgeX = cur.AtX - halfWTopCorner16x9;
-                                const float cornerMarginW = (topCornerLeftEdgeX - gulleyRightEdgeX) / wNative;
-                                if (h == 0) {
-                                    a17GulleyOffscreenMarginW = cornerMarginW;
-                                } else {
-                                    a17GulleyOffscreenMarginW = std::min(a17GulleyOffscreenMarginW, cornerMarginW);
-                                }
-                                Require(centerMarginW > 0.30F && cornerMarginW > 0.15F,
-                                        "A17 Gulley right edge is completely off-screen left BEFORE despawn (zero pop-out)");
-                                prev = cur;
-                            }
-                            // Control returns (cutsceneEventActive = false): verify smooth glide back to Very Far.
-                            sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 0);
-                            float prevScale = gHooks.SmoothDistScale();
-                            for (int r = 0; r < 40; ++r) {
-                                (void)runStep(gHooks, wvCfg, 0.0F, 22.7F, 5.5F, 0.0F, 0.7F, -6.0F, 24.0F);
-                                const float curScale = gHooks.SmoothDistScale();
-                                Require(curScale >= prevScale - 1.0e-4F && (curScale - prevScale) < 0.08F,
-                                        "A17 post-cutscene restoration glides smoothly back to Very Far with zero snap");
-                                prevScale = curScale;
-                            }
                             a17PostDistScale = gHooks.SmoothDistScale();
                             Require(a17PostDistScale > 1.42F,
-                                    "A17 post-cutscene restoration converges cleanly back to Very Far 0.70x");
+                                    "A17 Gulley cutscene preserves full Very Far 0.70x framing without forced zoom-in");
 
-                            // Normal (1.00x) and Close (1.12x) stay completely untouched on A17 cutscenes.
-                            for (const uint32_t distIdx : {1U, 2U}) {
-                                AlbwRuntimeHooks keepHooks;
-                                AlbwRuntimeConfig keepCfg{};
-                                keepCfg.CameraDistanceIndex = distIdx;
-                                keepCfg.WidescreenFrustumEnabled = true;
-                                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 0);
-                                keepHooks.Update(sim.Mem, keepCfg);
-                                (void)runStep(keepHooks, keepCfg, 0.0F, 22.7F, 5.5F, 0.0F, 0.7F, -6.0F, 24.0F);
-                                const float scaleBefore = keepHooks.SmoothDistScale();
-                                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 1);
-                                (void)runStep(keepHooks, keepCfg, 0.0F, 22.7F, 5.5F, 0.0F, 0.7F, -6.0F, 24.0F);
-                                Require(std::fabs(keepHooks.SmoothDistScale() - scaleBefore) < 1.0e-4F,
-                                        "A17 cutscene zoom floor leaves Normal and Close camera distances untouched");
+                            // Verify FlowRunner::isEventDone hook across Normal, Far, and Very Far:
+                            // installs on 8-word prologue, redirects wait node (cmd=15, param=45) to
+                            // reverse rail-walk (cmd=8, param=0x00250107), extends Rail 7 pt 0 and
+                            // Rail 8 pt 1 strictly past the visible left edge, and restores cleanly.
+                            const AlbwBuildInfo& euB = sim.Build;
+                            static constexpr std::array<uint32_t, 8> kFlowPrologue{{
+                                0xE92D4070U, 0xE1A04000U, 0xE59000F0U, 0xE24DD008U,
+                                0xE3A05000U, 0xE1D010BAU, 0xE3510033U, 0x379FF101U,
+                            }};
+                            sim.Mem.PutU32(euB.FlowRunnerIsEventDoneVtableSlot, euB.FlowRunnerIsEventDoneOrigPc);
+                            for (size_t wi = 0U; wi < kFlowPrologue.size(); ++wi) {
+                                sim.Mem.PutU32(euB.FlowRunnerIsEventDoneOrigPc + static_cast<uint32_t>(wi) * 4U,
+                                               kFlowPrologue[wi]);
                             }
+                            constexpr uint32_t kRailMgr = 0x0B400000U;
+                            constexpr uint32_t kRailInner = 0x0B401000U;
+                            constexpr uint32_t kRailsArr = 0x0B420000U;
+                            constexpr uint32_t kRail7 = 0x0B421000U;
+                            constexpr uint32_t kRail7Pts = 0x0B421100U;
+                            constexpr uint32_t kRail7Pt0 = 0x0B421200U;
+                            constexpr uint32_t kRail7Pt1 = 0x0B421240U;
+                            constexpr uint32_t kRail8 = 0x0B422000U;
+                            constexpr uint32_t kRail8Pts = 0x0B422100U;
+                            constexpr uint32_t kRail8Pt0 = 0x0B422200U;
+                            constexpr uint32_t kRail8Pt1 = 0x0B422240U;
+                            constexpr uint32_t kFlowRunner = 0x0B430000U;
+                            constexpr uint32_t kNode8WalkIn = 0x0B430200U;
+                            constexpr uint32_t kNode7Wait = 0x0B430210U;
+                            constexpr uint32_t kNode5Teleport = 0x0B430220U;
+                            constexpr uint32_t kNode9End = 0x0B430230U;
+
+                            auto initA17RailsAndNodes = [&]() {
+                                sim.Mem.PutU32(euB.RailMgrStaticPtr, kRailMgr);
+                                sim.Mem.PutU32(kRailMgr + AlbwRuntimeHooks::kRailMgrInnerOffset, kRailInner);
+                                sim.Mem.PutU32(kRailInner + AlbwRuntimeHooks::kRailMgrArrayOffset + 0U, 10U);
+                                sim.Mem.PutU32(kRailInner + AlbwRuntimeHooks::kRailMgrArrayOffset + 8U, kRailsArr);
+                                sim.Mem.PutU32(kRailsArr + 7U * 4U, kRail7);
+                                sim.Mem.PutU32(kRailsArr + 8U * 4U, kRail8);
+                                sim.Mem.PutU32(kRail7 + AlbwRuntimeHooks::kRailPointCountOffset, 2U);
+                                sim.Mem.PutU32(kRail7 + AlbwRuntimeHooks::kRailPointsPtrOffset, kRail7Pts);
+                                sim.Mem.PutU32(kRail7Pts + 0U, kRail7Pt0);
+                                sim.Mem.PutU32(kRail7Pts + 4U, kRail7Pt1);
+                                sim.Mem.PutF32(kRail7Pt0 + 0x18U, -27.0F);
+                                sim.Mem.PutF32(kRail7Pt0 + 0x1CU, 0.0F);
+                                sim.Mem.PutF32(kRail7Pt0 + 0x20U, 26.0F);
+                                sim.Mem.PutF32(kRail7Pt1 + 0x18U, -26.0F);
+                                sim.Mem.PutF32(kRail7Pt1 + 0x1CU, 0.0F);
+                                sim.Mem.PutF32(kRail7Pt1 + 0x20U, 26.0F);
+                                sim.Mem.PutU32(kRail8 + AlbwRuntimeHooks::kRailPointCountOffset, 2U);
+                                sim.Mem.PutU32(kRail8 + AlbwRuntimeHooks::kRailPointsPtrOffset, kRail8Pts);
+                                sim.Mem.PutU32(kRail8Pts + 0U, kRail8Pt0);
+                                sim.Mem.PutU32(kRail8Pts + 4U, kRail8Pt1);
+                                sim.Mem.PutF32(kRail8Pt0 + 0x18U, -28.0F);
+                                sim.Mem.PutF32(kRail8Pt0 + 0x1CU, 0.0F);
+                                sim.Mem.PutF32(kRail8Pt0 + 0x20U, 29.5F);
+                                sim.Mem.PutF32(kRail8Pt1 + 0x18U, -29.0F);
+                                sim.Mem.PutF32(kRail8Pt1 + 0x1CU, 0.0F);
+                                sim.Mem.PutF32(kRail8Pt1 + 0x20U, 29.5F);
+
+                                sim.Mem.PutU8(kNode8WalkIn + 0U, 3U);
+                                sim.Mem.PutU32(kNode8WalkIn + 4U, 0x01250007U);
+                                sim.Mem.PutU16(kNode8WalkIn + 10U, 8U);
+
+                                sim.Mem.PutU8(kNode7Wait + 0U, 3U);
+                                sim.Mem.PutU32(kNode7Wait + 4U, 45U);
+                                sim.Mem.PutU16(kNode7Wait + 10U, 15U);
+
+                                sim.Mem.PutU8(kNode5Teleport + 0U, 3U);
+                                sim.Mem.PutU32(kNode5Teleport + 4U, 0x25010008U);
+                                sim.Mem.PutU16(kNode5Teleport + 10U, 10U);
+
+                                sim.Mem.PutU8(kNode9End + 0U, 1U);
+                                sim.Mem.PutU32(kNode9End + 4U, 0U);
+                                sim.Mem.PutU16(kNode9End + 10U, 0U);
+                            };
+
+                            for (const int distIdx : {2, 3, 4}) {
+                                initA17RailsAndNodes();
+                                sim.Mem.PutU32(euB.FlowRunnerIsEventDoneVtableSlot, euB.FlowRunnerIsEventDoneOrigPc);
+                                AlbwRuntimeHooks flowHooks;
+                                AlbwRuntimeConfig flowCfg{};
+                                flowCfg.WidescreenFrustumEnabled = true;
+                                flowCfg.CameraDistanceIndex = distIdx;
+                                flowHooks.Update(sim.Mem, flowCfg);
+                                Require(flowHooks.GetStats().FlowEventDoneHookPatched &&
+                                            sim.Mem.GetU32(euB.FlowRunnerIsEventDoneVtableSlot) ==
+                                                AlbwRuntimeHooks::kFlowEventDoneHookPc,
+                                        "FlowRunner::isEventDone vtable slot patches cleanly after 8-word prologue verification");
+
+                                FakeState fs{};
+                                fs.r[0] = kFlowRunner;
+                                uint32_t nextPc = 0U;
+
+                                // 1) node[8] forward walk arms the A17 Gulley exit interceptor.
+                                sim.Mem.PutU32(kFlowRunner + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kNode8WalkIn);
+                                Require(flowHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, sim.Mem, &nextPc) &&
+                                            nextPc == euB.FlowRunnerIsEventDoneOrigPc,
+                                        "FlowRunner hook passes through node[8] to origPc while arming");
+
+                                // 2) node[7] 45-frame wait rewrites to native reverse rail-walk + extended Rail 7/8 X.
+                                sim.Mem.PutU32(kFlowRunner + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kNode7Wait);
+                                Require(flowHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, sim.Mem, &nextPc) &&
+                                            nextPc == euB.FlowRunnerIsEventDoneOrigPc,
+                                        "FlowRunner hook redirects node[7] wait to reverse rail-walk");
+                                const float patchedR7X = std::bit_cast<float>(sim.Mem.GetU32(kRail7Pt0 + 0x18U));
+                                const float patchedR8X = std::bit_cast<float>(sim.Mem.GetU32(kRail8Pt1 + 0x18U));
+                                const float expectedLeftEdge =
+                                    std::max(-32.0F, -14.5F - 12.6F / flowCfg.TargetCameraZoom());
+                                Require(sim.Mem.GetU32(kNode7Wait + 4U) == 0x00250107U &&
+                                            sim.Mem.GetU16(kNode7Wait + 10U) == 8U &&
+                                            patchedR7X <= expectedLeftEdge - 2.49F &&
+                                            patchedR8X <= expectedLeftEdge - 2.49F &&
+                                            flowHooks.GetStats().A17GulleyWalkRedirects == 1U,
+                                        "A17 Gulley reverse rail-walk extends Rail 7/8 >= 2.5u past left viewport edge for Normal/Far/Very Far");
+                                if (distIdx == 4) {
+                                    a17CenterMarginW = expectedLeftEdge - patchedR7X;
+                                    a17GulleyOffscreenMarginW = expectedLeftEdge - patchedR8X;
+                                }
+
+                                // 3) Advancing to node[5] restores node[7] & Rail 7 immediately while
+                                //    keeping extended Rail 8 pt 1 active for the off-screen teleport.
+                                sim.Mem.PutU32(kFlowRunner + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kNode5Teleport);
+                                Require(flowHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, sim.Mem, &nextPc),
+                                        "FlowRunner hook handles node[5] after reverse walk completes");
+                                Require(sim.Mem.GetU32(kNode7Wait + 4U) == 45U &&
+                                            sim.Mem.GetU16(kNode7Wait + 10U) == 15U &&
+                                            ApproxEqual(std::bit_cast<float>(sim.Mem.GetU32(kRail7Pt0 + 0x18U)), -27.0F) &&
+                                            ApproxEqual(std::bit_cast<float>(sim.Mem.GetU32(kRail8Pt1 + 0x18U)), patchedR8X),
+                                        "Advancing to node[5] restores node[7] and Rail 7 while preserving off-screen Rail 8");
+
+                                // 4) Advancing past node[5] restores Rail 8 pt 1 cleanly.
+                                sim.Mem.PutU32(kFlowRunner + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kNode9End);
+                                Require(flowHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, sim.Mem, &nextPc),
+                                        "FlowRunner hook cleans up Rail 8 after node[5]");
+                                Require(ApproxEqual(std::bit_cast<float>(sim.Mem.GetU32(kRail8Pt1 + 0x18U)), -29.0F),
+                                        "Rail 8 pt 1 restores to exact vanilla -29.0 after A17 Gulley cutscene");
+                            }
+
+                            // 5) Safety cap prevents any softlock if Gulley walk never completes.
+                            {
+                                initA17RailsAndNodes();
+                                sim.Mem.PutU32(euB.FlowRunnerIsEventDoneVtableSlot, euB.FlowRunnerIsEventDoneOrigPc);
+                                AlbwRuntimeHooks capHooks;
+                                capHooks.Update(sim.Mem, wvCfg);
+                                FakeState fs{};
+                                fs.r[0] = kFlowRunner;
+                                uint32_t nextPc = 0U;
+                                sim.Mem.PutU32(kFlowRunner + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kNode8WalkIn);
+                                (void)capHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, sim.Mem, &nextPc);
+                                sim.Mem.PutU32(kFlowRunner + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kNode7Wait);
+                                (void)capHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, sim.Mem, &nextPc);
+                                for (uint32_t i = 0U; i < AlbwRuntimeHooks::kA17GulleyWalkMaxFrames; ++i) {
+                                    (void)capHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, fs, sim.Mem, &nextPc);
+                                }
+                                Require(sim.Mem.GetU32(kNode7Wait + 4U) == 45U &&
+                                            sim.Mem.GetU16(kNode7Wait + 10U) == 15U &&
+                                            ApproxEqual(std::bit_cast<float>(sim.Mem.GetU32(kRail7Pt0 + 0x18U)), -27.0F),
+                                        "A17 Gulley walk safety cap restores node[7] and Rail 7 cleanly with zero softlock");
+                                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 0);
+                                capHooks.Update(sim.Mem, wvCfg);
+                                Require(ApproxEqual(std::bit_cast<float>(sim.Mem.GetU32(kRail8Pt1 + 0x18U)), -29.0F),
+                                        "ReconcileA17GulleyState restores Rail 8 when cutscene ends");
+                            }
+                            sim.Mem.PutU32(euB.FlowRunnerIsEventDoneVtableSlot, euB.FlowRunnerIsEventDoneOrigPc);
                         }
 
                         static bool printedAudit = false;
@@ -3792,6 +3877,7 @@ struct RecordingCanvas final : StarboardCtr::TitleOverlayCanvas {
     int Images = 0;
     int Glyphs = 0;
     std::vector<uint32_t> ButtonGlyphIds;
+    std::vector<float> ButtonGlyphAlphas;
     struct Disc {
         float X = 0.0F;
         float Y = 0.0F;
@@ -3799,6 +3885,7 @@ struct RecordingCanvas final : StarboardCtr::TitleOverlayCanvas {
     };
     std::vector<Disc> Discs;
     std::vector<Disc> StrokedCircles;
+    std::vector<uint32_t> StrokedCircleColours;
     int Triangles = 0;
     std::vector<StarboardCtr::TitleOverlayScreenRegion> Regions;
     std::vector<std::string> Strings;
@@ -3808,8 +3895,9 @@ struct RecordingCanvas final : StarboardCtr::TitleOverlayCanvas {
     void FillRect(const StarboardCtr::TitleOverlayRect&, uint32_t, float) override { ++Fills; }
     void StrokeRect(const StarboardCtr::TitleOverlayRect&, uint32_t, float, float) override {}
     void FillCircle(float x, float y, float radius, uint32_t) override { Discs.push_back({x, y, radius}); }
-    void StrokeCircle(float x, float y, float radius, uint32_t, float) override {
+    void StrokeCircle(float x, float y, float radius, uint32_t colour, float) override {
         StrokedCircles.push_back({x, y, radius});
+        StrokedCircleColours.push_back(colour);
     }
     void FillTriangle(float, float, float, float, float, float, uint32_t) override { ++Triangles; }
     [[nodiscard]] StarboardCtr::TitleOverlaySize MeasureText(StarboardCtr::TitleOverlayFont, float size,
@@ -3824,9 +3912,10 @@ struct RecordingCanvas final : StarboardCtr::TitleOverlayCanvas {
     void Image(uint32_t, const StarboardCtr::TitleOverlayRect&, float, float, float, float, uint32_t) override {
         ++Images;
     }
-    void ButtonGlyph(uint32_t button, float, float, float, float) override {
+    void ButtonGlyph(uint32_t button, float, float, float, float alpha) override {
         ++Glyphs;
         ButtonGlyphIds.push_back(button);
+        ButtonGlyphAlphas.push_back(alpha);
     }
     void ScreenRegion(const StarboardCtr::TitleOverlayScreenRegion& region) override {
         Regions.push_back(region);
@@ -10772,10 +10861,25 @@ int main() {
             putW(b.MapFactoryOrigPcs[4], 0xE92D4070U);
             putW(b.MapFactoryOrigPcs[5], 0xE92D4010U);
             putW(b.MapFactoryOrigPcs[6], 0xE92D4010U);
+            // Archive::getFile 12-word prologue
+            putW(b.ArchiveGetFilePc + 0x00U, 0xE92D40F0U);
+            putW(b.ArchiveGetFilePc + 0x04U, 0xE24DDF47U);
+            putW(b.ArchiveGetFilePc + 0x08U, 0xE1A04003U);
+            putW(b.ArchiveGetFilePc + 0x0CU, 0xE1A07C41U);
+            putW(b.ArchiveGetFilePc + 0x10U, 0xE1A03841U);
+            putW(b.ArchiveGetFilePc + 0x14U, 0xE5CD7110U);
+            putW(b.ArchiveGetFilePc + 0x18U, 0xE1A0C441U);
+            putW(b.ArchiveGetFilePc + 0x1CU, 0xE5CD3111U);
+            putW(b.ArchiveGetFilePc + 0x20U, 0xE3A06000U);
+            putW(b.ArchiveGetFilePc + 0x24U, 0xE5CDC112U);
+            putW(b.ArchiveGetFilePc + 0x28U, 0xE2805004U);
+            putW(b.ArchiveGetFilePc + 0x2CU, 0xE5CD1113U);
 
             putW(b.SafeStringBaseAssureSlot, b.SafeStringBaseAssurePc);
             putW(b.SarcConvertPathSlotA, b.SarcConvertPathPc);
             putW(b.SarcConvertPathSlotB, b.SarcConvertPathPc);
+            putW(b.ArchiveGetFileSlotA, b.ArchiveGetFilePc);
+            putW(b.ArchiveGetFileSlotB, b.ArchiveGetFilePc);
             for (uint32_t s : b.MapFixedOnCreateSlots) {
                 putW(s, b.MapFixedOnCreatePc);
             }
@@ -10808,8 +10912,10 @@ int main() {
             const auto st = hooks.GetStats();
             const auto ss = hooks.GetSafeStringAccelStats();
             Require(st.SignatureMatches && st.SafeStringAccelVerified && st.SafeStringAccelPatched &&
-                        ss.SarcSlotAPatched && ss.SarcSlotBPatched && ss.ScopeHooksPatched == 12U,
-                    "All 5 regions (EU/NA/JP/KR/TW) verify all SafeString fingerprints and patch 2 SARC + 12 scope hooks");
+                        ss.SarcSlotAPatched && ss.SarcSlotBPatched &&
+                        ss.ArchiveGetFileSlotAPatched && ss.ArchiveGetFileSlotBPatched &&
+                        ss.ScopeHooksPatched == 12U,
+                    "All 5 regions (EU/NA/JP/KR/TW) verify all SafeString + Archive::getFile fingerprints and patch 4 archive + 12 scope hooks");
             uint32_t slotWord = 0U;
             Require(mem.Read32(b.SafeStringBaseAssureSlot, &slotWord) &&
                         slotWord == b.SafeStringBaseAssurePc,
@@ -11464,6 +11570,235 @@ int main() {
                                       scopeSt, mem, &scopeNext) &&
                         hooks.SafeStringActiveScopeCount() == 0U,
                     "Final test scope exits cleanly");
+
+            // 2e) Archive::getFile direct vtable accelerator: dot prefix, named prefix,
+            //     collision chain, miss (leaves *outSize untouched), inverted range (writes 0),
+            //     null outSize, and oversized path fallback.
+            {
+                constexpr uint32_t kArchObj = 0x0B600000U;
+                constexpr uint32_t kSfatHdr = 0x0B600100U;
+                constexpr uint32_t kSfnt = 0x0B600200U;
+                constexpr uint32_t kEntries = 0x0B600400U;
+                constexpr uint32_t kDataBase = 0x0B610000U;
+                constexpr uint32_t kNameA = 0x0B600800U;
+                constexpr uint32_t kNameB = 0x0B600840U;
+                constexpr uint32_t kNameMiss = 0x0B600880U;
+                constexpr uint32_t kNameLong = 0x0B600900U;
+                constexpr uint32_t kOutSize = 0x0B600C00U;
+                constexpr uint32_t kHashKey = 101U;
+
+                auto sarcHash = [](std::string_view sv) noexcept -> uint32_t {
+                    uint32_t h = 0U;
+                    for (char c : sv) {
+                        h = h * kHashKey + static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(c)));
+                    }
+                    return h;
+                };
+
+                // Build 3 sorted entries (two with deliberate hash collision on entry 1 & 2,
+                // plus an entry with inverted dataStart > dataEnd at index 0).
+                const std::string pDot = "Bch/Field.bch";
+                const std::string pSub = "World/Bch/Field.bch";
+                const std::string pInv = "Bch/Bad.bch";
+                const uint32_t hDot = sarcHash(pDot);
+                const uint32_t hSub = sarcHash(pSub);
+                const uint32_t hInv = sarcHash(pInv);
+
+                struct ArchEntry {
+                    uint32_t Hash;
+                    uint32_t Flags;
+                    uint32_t Start;
+                    uint32_t End;
+                };
+                putBytes(mem, kSfnt + 0x00U, pDot);
+                putBytes(mem, kSfnt + 0x20U, pSub);
+                putBytes(mem, kSfnt + 0x40U, pInv);
+                std::array<ArchEntry, 3> ents{{
+                    {hDot, (1U << 24U) | (0x00U >> 2U), 0x100U, 0x350U},
+                    {hSub, (1U << 24U) | (0x20U >> 2U), 0x400U, 0x520U},
+                    {hInv, (1U << 24U) | (0x40U >> 2U), 0x700U, 0x600U}, // inverted
+                }};
+                std::sort(ents.begin(), ents.end(),
+                          [](const ArchEntry& a, const ArchEntry& b) { return a.Hash < b.Hash; });
+
+                mem.PutU32(kSfatHdr + 0x08U, kHashKey);
+                mem.PutU32(kArchObj + 4U + 0x04U, kSfatHdr);
+                mem.PutU32(kArchObj + 4U + 0x08U, kSfnt);
+                mem.PutU32(kArchObj + 4U + 0x0CU, 3U);
+                mem.PutU32(kArchObj + 4U + 0x10U, kEntries);
+                mem.PutU32(kArchObj + 4U + 0x14U, kDataBase);
+                for (size_t i = 0U; i < ents.size(); ++i) {
+                    const uint32_t ea = kEntries + static_cast<uint32_t>(i) * 16U;
+                    mem.PutU32(ea + 0U, ents[i].Hash);
+                    mem.PutU32(ea + 4U, ents[i].Flags);
+                    mem.PutU32(ea + 8U, ents[i].Start);
+                    mem.PutU32(ea + 12U, ents[i].End);
+                }
+                putBytes(mem, kNameA, "Field.bch");
+                putBytes(mem, kNameB, "Bad.bch");
+                putBytes(mem, kNameMiss, "Missing.bch");
+                std::string longStr(260U, 'x');
+                putBytes(mem, kNameLong, longStr);
+
+                // Prefix "." + type4cc "Bch\0" (big-endian 0x42636800) -> "Bch/Field.bch".
+                putBytes(mem, kArchObj + 0x3CU, ".");
+                mem.PutU32(kOutSize, 0xDEADBEEFU);
+                FakeState as{};
+                as.r[0] = kArchObj;
+                as.r[1] = 0x42636800U; // "Bch\0"
+                as.r[2] = kNameA;
+                as.r[3] = kOutSize;
+                as.r[14] = 0x00222220U;
+                uint32_t next = 0U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kArchiveGetFileHookPc, as, mem, &next) &&
+                            next == 0x00222220U && as.r[0] == kDataBase + 0x100U &&
+                            mem.GetU32(kOutSize) == 0x250U,
+                        "Archive::getFile accelerates '.' prefix + NUL-padded type4cc and writes exact size");
+
+                // Non-dot prefix "World" -> "World/Bch/Field.bch" with outSize == nullptr.
+                putBytes(mem, kArchObj + 0x3CU, "World");
+                as.r[0] = kArchObj;
+                as.r[1] = 0x42636800U;
+                as.r[2] = kNameA;
+                as.r[3] = 0U;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kArchiveGetFileHookPc, as, mem, &next) &&
+                            next == 0x00222220U && as.r[0] == kDataBase + 0x400U,
+                        "Archive::getFile accelerates non-dot prefix with null outSize");
+
+                // Miss leaves *outSize untouched and returns 0.
+                putBytes(mem, kArchObj + 0x3CU, ".");
+                mem.PutU32(kOutSize, 0x12345678U);
+                as.r[0] = kArchObj;
+                as.r[1] = 0x42636800U;
+                as.r[2] = kNameMiss;
+                as.r[3] = kOutSize;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kArchiveGetFileHookPc, as, mem, &next) &&
+                            next == 0x00222220U && as.r[0] == 0U && mem.GetU32(kOutSize) == 0x12345678U,
+                        "Archive::getFile miss returns 0 without overwriting *outSize");
+
+                // Inverted range writes 0 to *outSize and returns 0 (matches 0x3FD924 + 0x3FF14C).
+                mem.PutU32(kOutSize, 0xCAFEBABEU);
+                as.r[0] = kArchObj;
+                as.r[1] = 0x42636800U;
+                as.r[2] = kNameB;
+                as.r[3] = kOutSize;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kArchiveGetFileHookPc, as, mem, &next) &&
+                            next == 0x00222220U && as.r[0] == 0U && mem.GetU32(kOutSize) == 0U,
+                        "Archive::getFile inverted entry range returns 0 and writes 0 to *outSize");
+
+                // Oversized path >= 255 bytes falls back cleanly to guest Archive::getFile PC.
+                const uint64_t fbBefore = hooks.GetSafeStringAccelStats().ArchiveGetFileFallbacks;
+                as.r[0] = kArchObj;
+                as.r[1] = 0x42636800U;
+                as.r[2] = kNameLong;
+                as.r[3] = kOutSize;
+                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kArchiveGetFileHookPc, as, mem, &next) &&
+                            next == eu.ArchiveGetFilePc &&
+                            hooks.GetSafeStringAccelStats().ArchiveGetFileFallbacks == fbBefore + 1U,
+                        "Archive::getFile falls back cleanly to guest PC on path >= 255 bytes");
+            }
+
+            // 2f) Critical real-Switch regression: ExecuteLibraryNative passes a MemoryBus-backed
+            //     TitleCheatMemory whose Write32Fn/WriteHostBytesFn REJECT writes to read-only
+            //     .rodata (SafeStringBaseAssureSlot), while UpdateTitleCheats passes a
+            //     NativeA32Memory-backed TitleCheatMemory whose WriteHostBytesFn succeeds on .rodata.
+            //     Verify WriteRoU32 seamlessly falls back to the captured host-write callback!
+            {
+                struct SplitPermMem {
+                    FakeMemory Backing;
+                    uint32_t RodataStart = 0x00693000U;
+                    uint32_t RodataEnd = 0x006FF000U;
+                    bool EnforceRodataReadOnly = false;
+                };
+                SplitPermMem hostView{};
+                for (const auto& sw : eu.Words) {
+                    hostView.Backing.PutU32(sw.Address, sw.Value);
+                }
+                populateSafeStringFingerprints(hostView.Backing, eu);
+
+                auto makeTcm = [](SplitPermMem* ctx, bool enforceRo) -> StarboardCtr::TitleCheatMemory {
+                    StarboardCtr::TitleCheatMemory m{};
+                    m.Context = ctx;
+                    m.IsMappedFn = [](void* c, uint32_t a, size_t sz) noexcept {
+                        return static_cast<SplitPermMem*>(c)->Backing.IsMapped(a, sz);
+                    };
+                    m.Read8Fn = [](void* c, uint32_t a, uint8_t* o) noexcept {
+                        return static_cast<SplitPermMem*>(c)->Backing.Read8(a, o);
+                    };
+                    m.Read16Fn = [](void* c, uint32_t a, uint16_t* o) noexcept {
+                        return static_cast<SplitPermMem*>(c)->Backing.Read16(a, o);
+                    };
+                    m.Read32Fn = [](void* c, uint32_t a, uint32_t* o) noexcept {
+                        return static_cast<SplitPermMem*>(c)->Backing.Read32(a, o);
+                    };
+                    m.Write8Fn = [](void* c, uint32_t a, uint8_t v) noexcept {
+                        auto* s = static_cast<SplitPermMem*>(c);
+                        if (s->EnforceRodataReadOnly && a >= s->RodataStart && a < s->RodataEnd) {
+                            return false;
+                        }
+                        return s->Backing.Write8(a, v);
+                    };
+                    m.Write16Fn = [](void* c, uint32_t a, uint16_t v) noexcept {
+                        auto* s = static_cast<SplitPermMem*>(c);
+                        if (s->EnforceRodataReadOnly && a >= s->RodataStart && a < s->RodataEnd) {
+                            return false;
+                        }
+                        return s->Backing.Write16(a, v);
+                    };
+                    m.Write32Fn = [](void* c, uint32_t a, uint32_t v) noexcept {
+                        auto* s = static_cast<SplitPermMem*>(c);
+                        if (s->EnforceRodataReadOnly && a >= s->RodataStart && a < s->RodataEnd) {
+                            return false;
+                        }
+                        return s->Backing.Write32(a, v);
+                    };
+                    if (enforceRo) {
+                        // Simulates MemoryBus::WriteHostBytes (rejects .rodata writes!).
+                        m.WriteHostBytesFn = [](void* c, uint32_t a, std::span<const uint8_t> bytes) noexcept {
+                            auto* s = static_cast<SplitPermMem*>(c);
+                            if (a >= s->RodataStart && a < s->RodataEnd) {
+                                return false;
+                            }
+                            return s->Backing.WriteHostBytes(a, bytes);
+                        };
+                    } else {
+                        // Simulates NativeA32Memory::WriteHostBytes (bypasses .rodata read-only!).
+                        m.WriteHostBytesFn = [](void* c, uint32_t a, std::span<const uint8_t> bytes) noexcept {
+                            return static_cast<SplitPermMem*>(c)->Backing.WriteHostBytes(a, bytes);
+                        };
+                    }
+                    return m;
+                };
+
+                StarboardCtr::TitleCheatMemory updateMem = makeTcm(&hostView, false);
+                StarboardCtr::TitleCheatMemory execMem = makeTcm(&hostView, true);
+                hostView.EnforceRodataReadOnly = true;
+
+                AlbwRuntimeHooks roHooks{};
+                AlbwRuntimeConfig roCfg{};
+                roHooks.Update(updateMem, roCfg);
+                Require(roHooks.GetStats().SafeStringAccelVerified &&
+                            roHooks.GetStats().SafeStringAccelPatched,
+                        "SafeStringAccel verifies and patches via NativeA32Memory-backed TitleCheatMemory");
+
+                FakeState rs{};
+                rs.r[14] = 0x004C4A50U;
+                uint32_t rNext = 0U;
+                Require(roHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc, rs, execMem, &rNext) &&
+                            rNext == eu.MapFactoryOrigPcs[0] &&
+                            rs.r[14] == AlbwSafeStringAccelerator::kScopeExitBasePc &&
+                            roHooks.SafeStringActiveScopeCount() == 1U &&
+                            hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
+                                AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
+                        "Scope entry patches .rodata SafeStringBase::vtable[2] even under read-only MemoryBus TitleCheatMemory");
+                Require(roHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc, rs, execMem, &rNext) &&
+                            rNext == 0x004C4A50U && roHooks.SafeStringActiveScopeCount() == 0U &&
+                            hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) == eu.SafeStringBaseAssurePc,
+                        "Scope exit restores .rodata SafeStringBase::vtable[2] cleanly under read-only MemoryBus TitleCheatMemory");
+                const auto roSs = roHooks.GetSafeStringAccelStats();
+                Require(roSs.ScopeOverflowPassthroughs == 0U && roSs.ScopeWriteFallbackHits == 2U,
+                        "Read-only MemoryBus scope entry/exit records 0 overflow passthroughs and 2 host-write fallback hits");
+            }
         }
 
         // 3) Optional real code.bin verification via env var (zero hardcoded host paths in git).
@@ -11523,9 +11858,11 @@ int main() {
             const auto st = hooks.GetStats();
             const auto ss = hooks.GetSafeStringAccelStats();
             Require(st.SignatureMatches && st.SafeStringAccelVerified &&
-                        ss.SarcSlotAPatched && ss.SarcSlotBPatched && ss.ScopeHooksPatched >= 5U &&
-                        st.FieldMapCalcHookPatched,
-                    "Real ALBW code.bin passes full SafeString fingerprint verification, vtable patching, and FieldMap::calc hook");
+                        ss.SarcSlotAPatched && ss.SarcSlotBPatched &&
+                        ss.ArchiveGetFileSlotAPatched && ss.ArchiveGetFileSlotBPatched &&
+                        ss.ScopeHooksPatched >= 5U && st.FieldMapCalcHookPatched &&
+                        st.FlowEventDoneHookPatched,
+                    "Real ALBW code.bin passes full SafeString + Archive::getFile fingerprint verification, vtable patching, FieldMap::calc, and FlowRunner::isEventDone hooks");
             // Savestate load simulation: FieldMap::vtable[3] is already patched to kFieldMapCalcHookPc
             // inside the loaded RAM snapshot. NoteStateRestored() + Update() must recover origPc from
             // kAlbwKnownBuilds.FieldMapCalcOrigPc without crashing or leaving the hook uninitialized.
@@ -11533,12 +11870,15 @@ int main() {
             hooks.Update(flat, cfg);
             const auto stAfterRestore = hooks.GetStats();
             Require(stAfterRestore.SignatureMatches && stAfterRestore.FieldMapCalcHookPatched &&
+                        stAfterRestore.FlowEventDoneHookPatched &&
                         stAfterRestore.SafeStringAccelVerified,
-                    "Real ALBW code.bin recovers FieldMap::calc and SafeString hooks cleanly after savestate restore");
-            std::printf("ALBW_REAL_CODE_BIN_TEST region=%s fieldmap=%d safestring=%d scope_hooks=%u\n",
+                    "Real ALBW code.bin recovers FieldMap::calc, FlowRunner::isEventDone, and SafeString hooks cleanly after savestate restore");
+            std::printf("ALBW_REAL_CODE_BIN_TEST region=%s fieldmap=%d flow=%d safestring=%d arch=%d scope_hooks=%u\n",
                         AlbwBuildRegionName(stAfterRestore.Region),
                         stAfterRestore.FieldMapCalcHookPatched ? 1 : 0,
+                        stAfterRestore.FlowEventDoneHookPatched ? 1 : 0,
                         stAfterRestore.SafeStringAccelVerified ? 1 : 0,
+                        (ss.ArchiveGetFileSlotAPatched && ss.ArchiveGetFileSlotBPatched) ? 1 : 0,
                         ss.ScopeHooksPatched);
         }
     }
@@ -11547,18 +11887,22 @@ int main() {
     {
         // 1) Tier selection across Applet, Lean, Medium, Full, and unknown/0 inputs.
         Require(SelectAlbwRomFsPreloadBudgetBytes(440ULL << 20, 380ULL << 20) ==
-                    kAlbwRomFsPreloadBudgetAppletBytes,
-                "Applet (<768 MiB) selects 16 MiB ALBW boot RomFS budget");
+                    kAlbwRomFsPreloadBudgetAppletBytes &&
+                    kAlbwRomFsPreloadBudgetAppletBytes == (12ULL << 20),
+                "Applet (<768 MiB) selects 12 MiB ALBW boot RomFS budget");
         Require(SelectAlbwRomFsPreloadBudgetBytes(768ULL << 20, 768ULL << 20) ==
                     kAlbwRomFsPreloadBudgetLeanBytes &&
-                    SelectAlbwRomFsPreloadBudgetBytes(0U, 0U) == kAlbwRomFsPreloadBudgetLeanBytes,
-                "Lean (768..1407 MiB or 0) selects 32 MiB ALBW boot RomFS budget");
+                    SelectAlbwRomFsPreloadBudgetBytes(0U, 0U) == kAlbwRomFsPreloadBudgetLeanBytes &&
+                    kAlbwRomFsPreloadBudgetLeanBytes == (16ULL << 20),
+                "Lean (768..1407 MiB or 0) selects 16 MiB ALBW boot RomFS budget");
         Require(SelectAlbwRomFsPreloadBudgetBytes(3285ULL << 20, 1536ULL << 20) ==
-                    kAlbwRomFsPreloadBudgetMediumBytes,
-                "Medium (1408..2559 MiB, e.g. Ryujinx 1536 MiB heap) selects 48 MiB budget");
+                    kAlbwRomFsPreloadBudgetMediumBytes &&
+                    kAlbwRomFsPreloadBudgetMediumBytes == (20ULL << 20),
+                "Medium (1408..2559 MiB, e.g. Ryujinx 1536 MiB heap) selects 20 MiB budget");
         Require(SelectAlbwRomFsPreloadBudgetBytes(3189ULL << 20, 3159ULL << 20) ==
-                    kAlbwRomFsPreloadBudgetFullBytes,
-                "Full Switch Title-Override (>=2560 MiB) selects 128 MiB budget");
+                    kAlbwRomFsPreloadBudgetFullBytes &&
+                    kAlbwRomFsPreloadBudgetFullBytes == (24ULL << 20),
+                "Full Switch Title-Override (>=2560 MiB) selects fast 24 MiB synchronous boot budget");
 
         // 2) Synthetic RomFS reader: ascending offset sort, exclusion of Manual & giant .bcstm,
         //    budget enforcement, duplicate-free paths, and failed-read accounting.
@@ -11798,14 +12142,238 @@ int main() {
                 Require(!foundManual && !foundGiantStream,
                         "Real romfs.bin preload excludes Manual and giant looping BGM streams");
                 if (b == kAlbwRomFsPreloadBudgetFullBytes) {
-                    Require(foundJack && foundField16,
-                            "Full 128 MiB tier preloads Jack.bcsar and FieldLight16.szs");
+                    Require(!foundJack && foundField16,
+                            "Full 24 MiB fast boot tier preloads FieldLight16.szs while keeping 28 MiB Jack.bcsar off synchronous boot");
                 }
                 std::printf("ALBW_REAL_ROMFS_TEST budget=%lluMiB files=%zu bytes=%.2fMiB skipped=%zu jack=%d fl16=%d\n",
                             static_cast<unsigned long long>(b >> 20U), st.FilesLoaded,
                             static_cast<double>(st.BytesLoaded) / (1024.0 * 1024.0),
                             st.FilesSkippedBudget, foundJack ? 1 : 0, foundField16 ? 1 : 0);
             }
+        }
+    }
+
+    // Wave 12: 2026-12-26 real-Switch polish verification:
+    //   1) Indoor south-wall floor under Very Far (IndoorLight=2, IndoorDark=3 -> 0.80x)
+    //   2) Minimap gold ring + (-) badge fade-out lockstep & fade-in zero-lag sync
+    //   3) Brisker post-wall-merge zoom-out recovery to Far/Very Far (overworld & dungeon)
+    //   4) Default post_tune includes edgeaa=0.85 for smooth optional Hardware MSAA
+    {
+        // 1) Indoor south-wall floor (IndoorW2_A0 & IndoorDark) under Very Far vs Far/Normal/Dungeon.
+        {
+            SyntheticAlbw ind(0U);
+            const AlbwBuildInfo& euB = AlbwRuntimeHooks::kKnownBuilds[0];
+            auto stepCam = [&](AlbwRuntimeHooks& h, const AlbwRuntimeConfig& c) {
+                h.Update(ind.Mem, c);
+                ind.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 0U, 0.0F);
+                ind.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 4U, 15.0F);
+                ind.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 8U, 10.0F);
+                ind.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 0U, 0.0F);
+                ind.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 4U, 0.0F);
+                ind.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 8U, 0.0F);
+                ind.Mem.PutF32(SyntheticAlbw::kGameCamera + AlbwRuntimeHooks::kGameCameraFovyDegOffset, 24.0F);
+                FakeState st{};
+                st.r[0] = SyntheticAlbw::kLookAtCamera;
+                st.r[14] = euB.GameCameraUpdateLookAtRetLr;
+                uint32_t nextPc = 0U;
+                Require(h.ExecuteHook(AlbwRuntimeHooks::kCameraZoomHookPc, st, ind.Mem, &nextPc),
+                        "Indoor camera zoom hook executes");
+            };
+
+            AlbwRuntimeConfig vfCfg{};
+            vfCfg.WidescreenFrustumEnabled = true;
+            vfCfg.CameraDistanceIndex = 4; // Very Far (0.70x -> 1.4286 scale)
+
+            for (uint8_t indoorWorld : {uint8_t{2U}, uint8_t{3U}}) {
+                AlbwRuntimeHooks h{};
+                ind.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, indoorWorld);
+                ind.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 0);
+                stepCam(h, vfCfg);
+                Require(ApproxEqual(h.SmoothDistScale(), 1.0F / AlbwRuntimeHooks::kIndoorMinCameraZoom, 0.002F),
+                        "Very Far (0.70x) indoors (IndoorLight/IndoorDark) clamps to 0.80x so south wall stays below screen bottom");
+            }
+
+            // Far (0.84x) indoors stays untouched; Very Far (0.70x) in dungeons stays full 1.4286x.
+            {
+                AlbwRuntimeHooks hFar{};
+                AlbwRuntimeConfig farCfg{};
+                farCfg.WidescreenFrustumEnabled = true;
+                farCfg.CameraDistanceIndex = 3; // Far (0.84x)
+                ind.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 2U);
+                stepCam(hFar, farCfg);
+                Require(ApproxEqual(hFar.SmoothDistScale(), 1.0F / 0.84F, 0.002F),
+                        "Far (0.84x) indoors remains untouched above 0.80x floor");
+
+                AlbwRuntimeHooks hDgn{};
+                ind.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset,
+                              static_cast<uint8_t>(kAlbwFirstDungeonWorld));
+                stepCam(hDgn, vfCfg);
+                Require(ApproxEqual(hDgn.SmoothDistScale(), 1.0F / 0.70F, 0.002F),
+                        "Very Far (0.70x) in dungeons keeps full 0.70x zoom");
+            }
+        }
+
+        // 2) Minimap fade-out lockstep (FaderMgr mAlpha*2.0) + fade-in zero-lag gold ring sync.
+        {
+            SyntheticAlbw fm(0U);
+            fm.Mem.MapRange(SyntheticAlbw::kPlayerData, 0x800U);
+            constexpr uint32_t kFaderSlot0 = 0x0B500000U;
+            fm.Mem.PutU32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrSlotsOffset, kFaderSlot0);
+            fm.Mem.PutU8(kFaderSlot0 + AlbwRuntimeHooks::kEventSlotActiveFlagOffset, 1U); // FadingOut
+            fm.Mem.PutF32(kFaderSlot0 + AlbwRuntimeHooks::kEventSlotFadeAlphaOffset, 0.25F); // -> 0.50 visual alpha
+            AlbwRuntimeHooks fh{};
+            AlbwRuntimeConfig fc{};
+            fh.Update(fm.Mem, fc);
+            AlbwGuestSnapshot snap{};
+            Require(detail::MenuTransport().Snapshots.TryRead(snap) &&
+                        ApproxEqual(snap.ScreenFadeAlpha, 0.50F, 0.005F),
+                    "ReadScreenFadeAlpha publishes FaderMgr min(mAlpha * 2.0, 1.0) into AlbwGuestSnapshot");
+
+            // State 2 (HeldBlack) publishes 1.0 immediately regardless of raw mAlpha.
+            fm.Mem.PutU8(kFaderSlot0 + AlbwRuntimeHooks::kEventSlotActiveFlagOffset, 2U);
+            fm.Mem.PutF32(kFaderSlot0 + AlbwRuntimeHooks::kEventSlotFadeAlphaOffset, 0.50F);
+            fh.Update(fm.Mem, fc);
+            Require(detail::MenuTransport().Snapshots.TryRead(snap) &&
+                        ApproxEqual(snap.ScreenFadeAlpha, 1.00F, 0.005F),
+                    "ReadScreenFadeAlpha reports 1.0 when FaderTaskBase state == 2 (HeldBlack)");
+
+            // AlbwMinimapUp drops immediately when ScreenFadeAlpha >= 0.95 even inside EventGrace.
+            AlbwMenuShared ms{};
+            ms.Snapshot.PlayerValid = true;
+            ms.Snapshot.Hp = 12U;
+            ms.Snapshot.MaxHp = 12U;
+            ms.Snapshot.World = 0;
+            ms.Snapshot.EventActive = false;
+            ms.Menu.MinimapEnabled = true;
+            ms.Menu.LowerHudPresent = true;
+            ms.Menu.MapOnLower = true;
+            ms.Menu.SteadyAt = 10.0;
+            ms.Menu.InputSeconds = 10.1;
+            StarboardCtr::TitleOverlayInput in{};
+            in.Seconds = 10.1;
+            in.LowerHudPresent = true;
+            in.LowerMarkCount = 1U;
+            in.LowerMarks[0] = {kAlbwProbeMapPicture, 17.0F, -24.0F, 273.0F, 232.0F};
+            (void)AlbwMenuHandleInput(ms, in);
+            Require(AlbwMinimapUp(ms), "Minimap visible before fade-out");
+
+            // Mid fade-out (ScreenFadeAlpha = 0.50): still up, chrome fades to ~50% alpha!
+            ms.Snapshot.EventActive = true;
+            ms.Snapshot.ScreenFadeAlpha = 0.50F;
+            in.Seconds = 10.2;
+            (void)AlbwMenuHandleInput(ms, in);
+            Require(AlbwMinimapUp(ms), "Minimap stays synchronized mid fade-out");
+            RecordingCanvas midFade{};
+            detail::DrawMinimap(midFade, ms, 10.2);
+            Require(!midFade.StrokedCircleColours.empty() && !midFade.ButtonGlyphAlphas.empty() &&
+                        ((midFade.StrokedCircleColours[1] >> 24U) & 0xFFU) <= 130U &&
+                        ApproxEqual(midFade.ButtonGlyphAlphas[0], 0.50F, 0.02F),
+                    "DrawMinimap fades gold ring and (-) badge in lockstep with ScreenFadeAlpha");
+
+            // Full black (ScreenFadeAlpha = 0.98): drops IMMEDIATELY with zero 2-frame linger!
+            ms.Snapshot.ScreenFadeAlpha = 0.98F;
+            in.Seconds = 10.3;
+            (void)AlbwMenuHandleInput(ms, in);
+            Require(!AlbwMinimapUp(ms),
+                    "AlbwMinimapUp hides immediately at ScreenFadeAlpha >= 0.95 (zero 2-frame linger on black)");
+            RecordingCanvas fullBlack{};
+            ms.Menu.MinimapReenterGuard = false;
+            detail::DrawMinimap(fullBlack, ms, 10.3);
+            Require(fullBlack.StrokedCircles.empty() && fullBlack.Regions.empty(),
+                    "DrawMinimap emits zero primitives when ScreenFadeAlpha >= 0.99/0.98 faded");
+
+            // Fade-in pop (rise < 1.0, ScreenFadeAlpha == 0.0): gold ring + (-) badge draw at full
+            // opacity from frame 0 matching the opaque ScreenRegion map interior!
+            ms.Snapshot.EventActive = false;
+            ms.Snapshot.ScreenFadeAlpha = 0.0F;
+            ms.Menu.MinimapReenterGuard = false;
+            ms.Menu.MinimapUpAt = 20.0;
+            RecordingCanvas popFrame0{};
+            detail::DrawMinimap(popFrame0, ms, 20.01); // rise ~ 0.045
+            Require(popFrame0.Regions.size() == 1U && popFrame0.StrokedCircleColours.size() >= 2U &&
+                        popFrame0.ButtonGlyphAlphas.size() == 1U &&
+                        ((popFrame0.StrokedCircleColours[1] >> 24U) & 0xFFU) == 240U &&
+                        ApproxEqual(popFrame0.ButtonGlyphAlphas[0], 1.0F, 0.01F),
+                    "DrawMinimap rise frame 0 renders gold ring and (-) badge at full opacity matching ScreenRegion");
+        }
+
+        // 3) Brisker post-wall-merge zoom-out recovery in both dungeon and overworld.
+        {
+            SyntheticAlbw wm(0U);
+            const AlbwBuildInfo& euB = AlbwRuntimeHooks::kKnownBuilds[0];
+            AlbwRuntimeConfig vfCfg{};
+            vfCfg.WidescreenFrustumEnabled = true;
+            vfCfg.CameraDistanceIndex = 4; // Very Far (0.70x -> 1.4286 scale)
+
+            auto stepWmCam = [&](AlbwRuntimeHooks& h, const AlbwRuntimeConfig& c,
+                                 float ax, float az) {
+                h.Update(wm.Mem, c);
+                wm.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 0U, ax);
+                wm.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 4U, 22.7F);
+                wm.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 8U, az + 11.5F);
+                wm.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 0U, ax);
+                wm.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 4U, 0.7F);
+                wm.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 8U, az);
+                wm.Mem.PutF32(SyntheticAlbw::kGameCamera + AlbwRuntimeHooks::kGameCameraFovyDegOffset, 24.0F);
+                FakeState st{};
+                st.r[0] = SyntheticAlbw::kLookAtCamera;
+                st.r[14] = euB.GameCameraUpdateLookAtRetLr;
+                uint32_t nextPc = 0U;
+                Require(h.ExecuteHook(AlbwRuntimeHooks::kCameraZoomHookPc, st, wm.Mem, &nextPc),
+                        "Wall-merge camera hook executes");
+            };
+
+            // Overworld A17 near west border: entering wall-merge disables rigid shift so
+            // analytical edge safety tightens zoom toward ~1.067x; exiting wall-merge must
+            // recover back to Very Far (1.4286x) briskly (>90% within 8 frames), monotonically.
+            AlbwRuntimeHooks wHooks{};
+            wm.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 0U);
+            wm.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 17);
+            wm.Mem.PutS16(SyntheticAlbw::kPlayerAction + AlbwRuntimeHooks::kPlayerActionIdOffset, 0);
+            wm.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 0U, -20.0F);
+            wm.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 4U, 0.0F);
+            wm.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 8U, 0.0F);
+            stepWmCam(wHooks, vfCfg, -20.0F, 0.0F);
+            Require(wHooks.SmoothDistScale() > 1.40F, "Pre-wall-merge holds Very Far 1.4286x");
+
+            // Enter wall-merge (action 104) near west border for 20 frames.
+            wm.Mem.PutS16(SyntheticAlbw::kPlayerAction + AlbwRuntimeHooks::kPlayerActionIdOffset, 104);
+            for (int f = 0; f < 20; ++f) {
+                stepWmCam(wHooks, vfCfg, -20.0F, 0.0F);
+            }
+            const float mergedScale = wHooks.SmoothDistScale();
+            Require(mergedScale < 1.15F, "Wall-merge near border tightens zoom safely while rigid shift is off");
+
+            // Exit wall-merge (action 0): measure 8-frame recovery fraction.
+            wm.Mem.PutS16(SyntheticAlbw::kPlayerAction + AlbwRuntimeHooks::kPlayerActionIdOffset, 0);
+            float prevS = mergedScale;
+            const float targetS = 1.0F / 0.70F;
+            for (int f = 0; f < 8; ++f) {
+                stepWmCam(wHooks, vfCfg, -20.0F, 0.0F);
+                const float curS = wHooks.SmoothDistScale();
+                Require(curS >= prevS - 1.0e-4F && curS <= targetS + 1.0e-4F,
+                        "Post-wall-merge zoom recovery is strictly monotonic without overshoot");
+                prevS = curS;
+            }
+            const float recoveredFrac = (prevS - mergedScale) / (targetS - mergedScale);
+            Require(recoveredFrac >= 0.90F,
+                    "Post-wall-merge zoom recovery reaches >=90% of Very Far within 8 frames (~133 ms)");
+        }
+
+        // 4) Default post_tune includes edgeaa=0.85 for smooth optional Hardware MSAA.
+        {
+            RegisterTitleHooks();
+            const StarboardCtr::TitleHooks& th = StarboardCtr::GetTitleHooks();
+            bool foundPostTune = false;
+            bool hasEdgeAa = false;
+            for (const auto& cf : th.DefaultConfigFiles) {
+                if (cf.Filename == "post_tune") {
+                    foundPostTune = true;
+                    hasEdgeAa = (cf.Contents.find("edgeaa=0.85") != std::string_view::npos);
+                }
+            }
+            Require(foundPostTune && hasEdgeAa,
+                    "ALBW default post_tune config includes edgeaa=0.85 for smooth optional Hardware MSAA");
         }
     }
 

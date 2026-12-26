@@ -1054,10 +1054,11 @@ inline void RegisterTitleHooks() noexcept {
     h.TextureColorTransform = MakeAlbwTextureColorTransformHooksOutOfLine();
     h.PatchDecompressedData = &AlbwPatchMessageTextOutOfLine;
     h.SuppressInputFrameDelay = &AlbwSuppressInputFrameDelayOutOfLine;
-    // RAM-tiered sequential boot RomFS preload of hot unmodified vanilla-weight
-    // assets (16/32/48/128 MiB by available Switch RAM; 100% cross-tier savestate
-    // compatible and lower priority than user mods), while keeping legacy
-    // multi-region savestate rescue intact for Builds 5/6/7.
+    // RAM-tiered sequential boot RomFS preload of the boot-critical unmodified
+    // vanilla-weight prefix (12/16/20/24 MiB by available Switch RAM so Switch
+    // mount stays fast while CtrRomFsBlockCache warms heavier archives; 100%
+    // cross-tier savestate compatible and lower priority than user mods), while
+    // keeping legacy multi-region savestate rescue intact for Builds 5/6/7.
     h.BuildVirtualRomFsFiles = &BuildAlbwBootVirtualRomFs;
     h.BuildLegacyVirtualRomFsFiles = &BuildAlbwLegacyOverworldLodVirtualRomFsFiles;
     // Standard CTR Memory Mode 2 (96 MiB) + two targeted heap sizing patches:
@@ -1080,7 +1081,7 @@ inline void RegisterTitleHooks() noexcept {
         {0x004C5AA4U, 0x00008000U, 0x00010000U, 2U},
     }};
     static constexpr std::array<StarboardCtr::TitleDefaultConfigFile, 1> kAlbwDefaultConfigFiles{{
-        {"post_tune", "look=neutral vib=0.12 cas=0.6 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n"},
+        {"post_tune", "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n"},
     }};
     h.MinAppMemoryBytes = 96U << 20U;
     h.AotImm32Patches = kAlbwAotImm32Patches;

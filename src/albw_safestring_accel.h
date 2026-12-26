@@ -32,6 +32,7 @@
 //      cleanly to guest ARM32 execution.
 
 #include "albw_build_signatures.h"
+#include "starboard_title_hooks.h"
 
 #include <array>
 #include <atomic>
@@ -40,14 +41,16 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace StarboardTitle {
 
 class AlbwSafeStringAccelerator {
   public:
-    // Synthetic hook PCs in [0xFFFF0160 .. 0xFFFF01DF] (disjoint from
+    // Synthetic hook PCs in [0xFFFF0160 .. 0xFFFF01E4] (disjoint from
     // AlbwRuntimeHooks 0xFFFF0110..0xFFFF0154).
     static constexpr uint32_t kSarcConvertPathHookPc = 0xFFFF0160U;
     static constexpr uint32_t kSafeStringAccelHookPc = 0xFFFF0164U;
@@ -55,6 +58,7 @@ class AlbwSafeStringAccelerator {
     static constexpr uint32_t kScopeEntryCount = 9U; // 7 map factories + MapFixed::onCreate + RfindCallerVirtual
     static constexpr uint32_t kScopeExitBasePc = 0xFFFF01A0U;
     static constexpr uint32_t kScopeSlotCount = 16U;
+    static constexpr uint32_t kArchiveGetFileHookPc = 0xFFFF01E0U;
 
     static constexpr int32_t kMaxSafeStringLen = 262144;
     static constexpr uint32_t kArmBxLr = 0xE12FFF1EU;
@@ -63,12 +67,17 @@ class AlbwSafeStringAccelerator {
         bool SignaturesVerified = false;
         bool SarcSlotAPatched = false;
         bool SarcSlotBPatched = false;
+        bool ArchiveGetFileSlotAPatched = false;
+        bool ArchiveGetFileSlotBPatched = false;
         uint32_t ScopeHooksPatched = 0U;
         uint64_t ScopeEnters = 0U;
         uint64_t ScopeExits = 0U;
         uint64_t ScopeOverflowPassthroughs = 0U;
+        uint64_t ScopeWriteFallbackHits = 0U;
         uint64_t SarcConvertPathHits = 0U;
         uint64_t SarcConvertPathFallbacks = 0U;
+        uint64_t ArchiveGetFileHits = 0U;
+        uint64_t ArchiveGetFileFallbacks = 0U;
         uint64_t SlitScannerHits = 0U;
         uint64_t BeforeAfterScannerHits = 0U;
         uint64_t AreaTableScannerHits = 0U;
@@ -85,7 +94,8 @@ class AlbwSafeStringAccelerator {
     AlbwSafeStringAccelerator() noexcept = default;
 
     [[nodiscard]] static constexpr bool HandlesPc(uint32_t pc) noexcept {
-        if (pc == kSarcConvertPathHookPc || pc == kSafeStringAccelHookPc) {
+        if (pc == kSarcConvertPathHookPc || pc == kSafeStringAccelHookPc ||
+            pc == kArchiveGetFileHookPc) {
             return true;
         }
         if (pc >= kScopeEntryBasePc && pc < kScopeEntryBasePc + kScopeEntryCount * 4U &&
@@ -102,6 +112,8 @@ class AlbwSafeStringAccelerator {
     [[nodiscard]] bool HasPatchedHooks() const noexcept {
         return mSarcSlotAPatched.load(std::memory_order_relaxed) ||
                mSarcSlotBPatched.load(std::memory_order_relaxed) ||
+               mArchiveGetFileSlotAPatched.load(std::memory_order_relaxed) ||
+               mArchiveGetFileSlotBPatched.load(std::memory_order_relaxed) ||
                mScopeHooksPatched.load(std::memory_order_relaxed) > 0U;
     }
 
@@ -118,12 +130,17 @@ class AlbwSafeStringAccelerator {
         s.SignaturesVerified = mSignaturesVerified.load(std::memory_order_relaxed);
         s.SarcSlotAPatched = mSarcSlotAPatched.load(std::memory_order_relaxed);
         s.SarcSlotBPatched = mSarcSlotBPatched.load(std::memory_order_relaxed);
+        s.ArchiveGetFileSlotAPatched = mArchiveGetFileSlotAPatched.load(std::memory_order_relaxed);
+        s.ArchiveGetFileSlotBPatched = mArchiveGetFileSlotBPatched.load(std::memory_order_relaxed);
         s.ScopeHooksPatched = mScopeHooksPatched.load(std::memory_order_relaxed);
         s.ScopeEnters = mScopeEnters.load(std::memory_order_relaxed);
         s.ScopeExits = mScopeExits.load(std::memory_order_relaxed);
         s.ScopeOverflowPassthroughs = mScopeOverflowPassthroughs.load(std::memory_order_relaxed);
+        s.ScopeWriteFallbackHits = mScopeWriteFallbackHits.load(std::memory_order_relaxed);
         s.SarcConvertPathHits = mSarcConvertPathHits.load(std::memory_order_relaxed);
         s.SarcConvertPathFallbacks = mSarcConvertPathFallbacks.load(std::memory_order_relaxed);
+        s.ArchiveGetFileHits = mArchiveGetFileHits.load(std::memory_order_relaxed);
+        s.ArchiveGetFileFallbacks = mArchiveGetFileFallbacks.load(std::memory_order_relaxed);
         s.SlitScannerHits = mSlitScannerHits.load(std::memory_order_relaxed);
         s.BeforeAfterScannerHits = mBeforeAfterScannerHits.load(std::memory_order_relaxed);
         s.AreaTableScannerHits = mAreaTableScannerHits.load(std::memory_order_relaxed);
@@ -146,10 +163,14 @@ class AlbwSafeStringAccelerator {
         mSignaturesVerified.store(false, std::memory_order_release);
         mSarcSlotAPatched.store(false, std::memory_order_release);
         mSarcSlotBPatched.store(false, std::memory_order_release);
+        mArchiveGetFileSlotAPatched.store(false, std::memory_order_release);
+        mArchiveGetFileSlotBPatched.store(false, std::memory_order_release);
         mScopeHooksPatched.store(0U, std::memory_order_release);
         mMapFixedPatched = {};
         mMapFactoryPatched = {};
         mRfindCallerPatched = false;
+        mHostWriteContext = nullptr;
+        mHostWriteBytesFn = nullptr;
     }
 
     template <typename Memory>
@@ -186,7 +207,20 @@ class AlbwSafeStringAccelerator {
 
         std::lock_guard<std::mutex> lock(mScopeMutex);
 
-        // 1. Always-on SarcArchive::convertPathToEntryID vtable hooks (2 slots).
+        // Capture the host-writable TitleCheatMemory callback (backed by
+        // NativeA32Memory::WriteHostBytes on Switch/desktop) so scoped
+        // .rodata vtable slot toggles in ExecuteScopeEntry/ExecuteScopeExit
+        // succeed even when ExecuteLibraryNative passes a MemoryBus view that
+        // enforces read-only .rodata permissions.
+        if constexpr (std::is_same_v<std::remove_cvref_t<Memory>, StarboardCtr::TitleCheatMemory>) {
+            if (memory.WriteHostBytesFn != nullptr && memory.Context != nullptr) {
+                mHostWriteContext = memory.Context;
+                mHostWriteBytesFn = memory.WriteHostBytesFn;
+            }
+        }
+
+        // 1. Always-on SarcArchive::convertPathToEntryID and Archive::getFile
+        //    vtable hooks (2 slots each).
         bool sarcA = mSarcSlotAPatched.load(std::memory_order_relaxed);
         bool sarcB = mSarcSlotBPatched.load(std::memory_order_relaxed);
         SyncOneSlot(memory, build.SarcConvertPathSlotA, build.SarcConvertPathPc,
@@ -195,6 +229,15 @@ class AlbwSafeStringAccelerator {
                     kSarcConvertPathHookPc, true, sarcB, patchWrites);
         mSarcSlotAPatched.store(sarcA, std::memory_order_relaxed);
         mSarcSlotBPatched.store(sarcB, std::memory_order_relaxed);
+
+        bool archA = mArchiveGetFileSlotAPatched.load(std::memory_order_relaxed);
+        bool archB = mArchiveGetFileSlotBPatched.load(std::memory_order_relaxed);
+        SyncOneSlot(memory, build.ArchiveGetFileSlotA, build.ArchiveGetFilePc,
+                    kArchiveGetFileHookPc, true, archA, patchWrites);
+        SyncOneSlot(memory, build.ArchiveGetFileSlotB, build.ArchiveGetFilePc,
+                    kArchiveGetFileHookPc, true, archB, patchWrites);
+        mArchiveGetFileSlotAPatched.store(archA, std::memory_order_relaxed);
+        mArchiveGetFileSlotBPatched.store(archB, std::memory_order_relaxed);
 
         // 2. Scope entry hooks: 7 Map Actor factories (.bss, automatically skipped
         //    until static constructors write the expected factory PCs),
@@ -233,7 +276,7 @@ class AlbwSafeStringAccelerator {
             uint32_t cur = 0U;
             if (ReadU32(memory, build.SafeStringBaseAssureSlot, cur) &&
                 cur == kSafeStringAccelHookPc) {
-                if (WriteU32(memory, build.SafeStringBaseAssureSlot, build.SafeStringBaseAssurePc) &&
+                if (WriteRoU32(memory, build.SafeStringBaseAssureSlot, build.SafeStringBaseAssurePc) &&
                     patchWrites != nullptr) {
                     ++(*patchWrites);
                 }
@@ -255,6 +298,9 @@ class AlbwSafeStringAccelerator {
 
         if (pc == kSarcConvertPathHookPc) {
             return ExecuteSarcConvertPath(state, memory, build, nextPc);
+        }
+        if (pc == kArchiveGetFileHookPc) {
+            return ExecuteArchiveGetFile(state, memory, build, nextPc);
         }
         if (pc == kSafeStringAccelHookPc) {
             return ExecuteSafeStringAccel(state, memory, build, nextPc);
@@ -306,6 +352,37 @@ class AlbwSafeStringAccelerator {
         return memory.Write32(addr, value);
     }
 
+    // Write a 32-bit word into read-only .rodata (SafeStringBase<char>::vtable[2]).
+    // Must be called with mScopeMutex held. Uses WriteGuestU32Host first; if a
+    // MemoryBus-backed TitleCheatMemory rejects the .rodata write, falls back to
+    // the NativeA32Memory host-write callback captured in SyncPatches and verifies
+    // the write via readback through the active memory view.
+    template <typename Memory>
+    [[nodiscard]] bool WriteRoU32(Memory& memory, uint32_t addr, uint32_t value) const noexcept {
+        if (StarboardCtr::WriteGuestU32Host(memory, addr, value)) {
+            uint32_t rb = 0U;
+            if (ReadU32(memory, addr, rb) && rb == value) {
+                return true;
+            }
+        }
+        if constexpr (std::is_same_v<std::remove_cvref_t<Memory>, StarboardCtr::TitleCheatMemory>) {
+            if (mHostWriteBytesFn != nullptr && mHostWriteContext != nullptr &&
+                (mHostWriteBytesFn != memory.WriteHostBytesFn ||
+                 mHostWriteContext != memory.Context)) {
+                std::array<uint8_t, 4U> bytes{};
+                StarboardCtr::WriteLe32(bytes.data(), value);
+                if (mHostWriteBytesFn(mHostWriteContext, addr, std::span<const uint8_t>(bytes))) {
+                    uint32_t rb = 0U;
+                    if (ReadU32(memory, addr, rb) && rb == value) {
+                        mScopeWriteFallbackHits.fetch_add(1U, std::memory_order_relaxed);
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     template <typename GuestState>
     static bool Branch(GuestState& state, uint32_t* nextPc, uint32_t targetPc) noexcept {
         state.r[15] = targetPc;
@@ -339,7 +416,9 @@ class AlbwSafeStringAccelerator {
             b.BeforeAfterBeforeObj == 0U || b.BeforeAfterAfterObj == 0U ||
             b.AreaTableScannerPc == 0U || b.AreaTableAddr == 0U ||
             b.MapFieldIncludeBlxPc == 0U || b.MapFixedOnCreatePc == 0U ||
-            b.RfindCallerVirtualSlot == 0U || b.RfindCallerVirtualPc == 0U) {
+            b.RfindCallerVirtualSlot == 0U || b.RfindCallerVirtualPc == 0U ||
+            b.ArchiveGetFileSlotA == 0U || b.ArchiveGetFileSlotB == 0U ||
+            b.ArchiveGetFilePc == 0U) {
             return false;
         }
         for (uint32_t s : b.MapFixedOnCreateSlots) {
@@ -355,7 +434,7 @@ class AlbwSafeStringAccelerator {
     [[nodiscard]] static bool VerifyInstructionFingerprints(
         Memory& memory, const AlbwBuildInfo& b, bool& anyUnmapped) noexcept {
         anyUnmapped = false;
-        const std::array<FingerprintEntry, 68> checks{{
+        const std::array<FingerprintEntry, 80> checks{{
             // SafeStringBase<char>::assureTerminationImpl
             {b.SafeStringBaseAssurePc + 0x00U, kArmBxLr},
             // BufferedSafeStringBase<char>::assureTerminationImpl (exact 6 words)
@@ -438,6 +517,19 @@ class AlbwSafeStringAccelerator {
             {b.MapFactoryOrigPcs[0], 0xE92D4010U},
             {b.MapFactoryOrigPcs[1], 0xE92D41F0U},
             {b.MapFactoryOrigPcs[4], 0xE92D4070U},
+            // Archive::getFile exact 12-word prologue (identical across EU/NA/JP/KR/TW)
+            {b.ArchiveGetFilePc + 0x00U, 0xE92D40F0U},
+            {b.ArchiveGetFilePc + 0x04U, 0xE24DDF47U},
+            {b.ArchiveGetFilePc + 0x08U, 0xE1A04003U},
+            {b.ArchiveGetFilePc + 0x0CU, 0xE1A07C41U},
+            {b.ArchiveGetFilePc + 0x10U, 0xE1A03841U},
+            {b.ArchiveGetFilePc + 0x14U, 0xE5CD7110U},
+            {b.ArchiveGetFilePc + 0x18U, 0xE1A0C441U},
+            {b.ArchiveGetFilePc + 0x1CU, 0xE5CD3111U},
+            {b.ArchiveGetFilePc + 0x20U, 0xE3A06000U},
+            {b.ArchiveGetFilePc + 0x24U, 0xE5CDC112U},
+            {b.ArchiveGetFilePc + 0x28U, 0xE2805004U},
+            {b.ArchiveGetFilePc + 0x2CU, 0xE5CD1113U},
         }};
 
         for (const FingerprintEntry& e : checks) {
@@ -742,7 +834,7 @@ class AlbwSafeStringAccelerator {
             uint32_t curSlot = 0U;
             if (!ReadU32(memory, build.SafeStringBaseAssureSlot, curSlot) ||
                 (curSlot != build.SafeStringBaseAssurePc && curSlot != kSafeStringAccelHookPc) ||
-                !WriteU32(memory, build.SafeStringBaseAssureSlot, kSafeStringAccelHookPc)) {
+                !WriteRoU32(memory, build.SafeStringBaseAssureSlot, kSafeStringAccelHookPc)) {
                 mScopeOverflowPassthroughs.fetch_add(1U, std::memory_order_relaxed);
                 return Branch(state, nextPc, origPc);
             }
@@ -774,10 +866,268 @@ class AlbwSafeStringAccelerator {
             mScopeActiveCount.store(curActive, std::memory_order_release);
         }
         if (curActive == 0U) {
-            (void)WriteU32(memory, build.SafeStringBaseAssureSlot, build.SafeStringBaseAssurePc);
+            (void)WriteRoU32(memory, build.SafeStringBaseAssureSlot, build.SafeStringBaseAssurePc);
         }
         mScopeExits.fetch_add(1U, std::memory_order_relaxed);
         return Branch(state, nextPc, origLr);
+    }
+
+    // Direct vtable hook for `Archive::getFile(this, type4cc, name, outSize)`
+    // (EU 0x003FF0B8 / NA 0x003FF0D8 / JP 0x00400488 / KR 0x003FF3B8 / TW 0x003FF200).
+    // Formats `<prefix>/<type4cc>/<name>` (or `<type4cc>/<name>` when inline
+    // prefix at `this+0x3C` is "."), hashes and binary-searches embedded
+    // `SarcArchiveRes` at `this+4`, and returns `dataBase + dataStart` while
+    // updating `*outSize` identically to guest ARM32.
+    template <typename GuestState, typename Memory>
+    bool ExecuteArchiveGetFile(GuestState& state, Memory& memory,
+                               const AlbwBuildInfo& build, uint32_t* nextPc) noexcept {
+        const auto fallbackGuest = [&]() noexcept -> bool {
+            mArchiveGetFileFallbacks.fetch_add(1U, std::memory_order_relaxed);
+            return Branch(state, nextPc, build.ArchiveGetFilePc);
+        };
+
+        const uint32_t archiveThis = state.r[0];
+        const uint32_t type4cc = state.r[1];
+        const uint32_t nameCstr = state.r[2];
+        const uint32_t outSizePtr = state.r[3];
+        if (archiveThis == 0U || nameCstr == 0U) {
+            return fallbackGuest();
+        }
+
+        const uint32_t sarcRes = archiveThis + 4U;
+        uint32_t sfatHdr = 0U;
+        uint32_t hashKey = 0U;
+        uint32_t sfntBase = 0U;
+        uint32_t entryCountRaw = 0U;
+        uint32_t entriesBase = 0U;
+        uint32_t dataBase = 0U;
+        if (!ReadU32(memory, sarcRes + 0x04U, sfatHdr) || sfatHdr == 0U ||
+            !ReadU32(memory, sfatHdr + 0x08U, hashKey) ||
+            !ReadU32(memory, sarcRes + 0x08U, sfntBase) ||
+            !ReadU32(memory, sarcRes + 0x0CU, entryCountRaw) ||
+            !ReadU32(memory, sarcRes + 0x10U, entriesBase) ||
+            !ReadU32(memory, sarcRes + 0x14U, dataBase)) {
+            return fallbackGuest();
+        }
+        const int32_t entryCount = static_cast<int32_t>(entryCountRaw);
+        if (entryCount <= 0 || entriesBase == 0U) {
+            return fallbackGuest();
+        }
+
+        char typeBuf[5] = {
+            static_cast<char>((type4cc >> 24U) & 0xFFU),
+            static_cast<char>((type4cc >> 16U) & 0xFFU),
+            static_cast<char>((type4cc >> 8U) & 0xFFU),
+            static_cast<char>(type4cc & 0xFFU),
+            '\0',
+        };
+        size_t typeLen = 0U;
+        while (typeLen < 4U && typeBuf[typeLen] != '\0') {
+            ++typeLen;
+        }
+
+        // Read inline prefix at this + 0x3C (bounded to 64 bytes by Archive::mount).
+        char prefixBuf[64]{};
+        size_t prefixLen = 0U;
+        bool prefixTerminated = false;
+        for (size_t i = 0U; i < sizeof(prefixBuf); ++i) {
+            uint8_t ub = 0U;
+            if (!ReadU8(memory, archiveThis + 0x3CU + static_cast<uint32_t>(i), ub)) {
+                return fallbackGuest();
+            }
+            if (ub == 0U) {
+                prefixTerminated = true;
+                break;
+            }
+            prefixBuf[prefixLen++] = static_cast<char>(ub);
+        }
+        if (!prefixTerminated) {
+            return fallbackGuest();
+        }
+        const bool dotPrefix = (prefixLen == 1U && prefixBuf[0] == '.');
+
+        // Read name C-string up to 255 bytes (guest sead::snprintf caps output at 255).
+        char nameBuf[256]{};
+        size_t nameLen = 0U;
+        bool nameTerminated = false;
+        for (size_t i = 0U; i < 255U; ++i) {
+            uint8_t ub = 0U;
+            if (!ReadU8(memory, nameCstr + static_cast<uint32_t>(i), ub)) {
+                return fallbackGuest();
+            }
+            if (ub == 0U) {
+                nameTerminated = true;
+                break;
+            }
+            nameBuf[nameLen++] = static_cast<char>(ub);
+        }
+        if (!nameTerminated) {
+            return fallbackGuest();
+        }
+
+        const size_t fullLen =
+            dotPrefix ? (typeLen + 1U + nameLen) : (prefixLen + 1U + typeLen + 1U + nameLen);
+        if (fullLen >= 255U) {
+            return fallbackGuest();
+        }
+
+        char fullPath[256]{};
+        size_t pos = 0U;
+        if (!dotPrefix) {
+            if (prefixLen > 0U) {
+                std::memcpy(fullPath + pos, prefixBuf, prefixLen);
+                pos += prefixLen;
+            }
+            fullPath[pos++] = '/';
+        }
+        if (typeLen > 0U) {
+            std::memcpy(fullPath + pos, typeBuf, typeLen);
+            pos += typeLen;
+        }
+        fullPath[pos++] = '/';
+        if (nameLen > 0U) {
+            std::memcpy(fullPath + pos, nameBuf, nameLen);
+            pos += nameLen;
+        }
+        fullPath[pos] = '\0';
+
+        // Exact signed-byte hash loop matching 0x003FDB10 (`ldrsb` + `mla`).
+        uint32_t hash = 0U;
+        for (size_t i = 0U; i < pos; ++i) {
+            const uint32_t signedChar =
+                static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(fullPath[i])));
+            hash = hash * hashKey + signedChar;
+        }
+
+        // Exact binary search matching 0x003FDB28..0x003FDBE4.
+        int32_t lo = 0;
+        int32_t hi = entryCount;
+        int32_t mid = -1;
+        bool foundHash = false;
+        for (int32_t iter = 0; iter < 64; ++iter) {
+            const int32_t sum = lo + hi;
+            mid = sum / 2;
+            if (mid < 0 || mid >= entryCount) {
+                return fallbackGuest();
+            }
+            uint32_t entryHash = 0U;
+            if (!ReadU32(memory, entriesBase + static_cast<uint32_t>(mid) * 16U, entryHash)) {
+                return fallbackGuest();
+            }
+            if (entryHash == hash) {
+                foundHash = true;
+                break;
+            }
+            if (entryHash < hash) {
+                if (lo == mid) {
+                    // entryId == -1: return 0 WITHOUT modifying *outSize.
+                    state.r[0] = 0U;
+                    mArchiveGetFileHits.fetch_add(1U, std::memory_order_relaxed);
+                    return Branch(state, nextPc, state.r[14]);
+                }
+                lo = mid;
+            } else {
+                if (hi == mid) {
+                    state.r[0] = 0U;
+                    mArchiveGetFileHits.fetch_add(1U, std::memory_order_relaxed);
+                    return Branch(state, nextPc, state.r[14]);
+                }
+                hi = mid;
+            }
+        }
+        if (!foundHash) {
+            return fallbackGuest();
+        }
+
+        int32_t entryId = -1;
+        uint32_t flags = 0U;
+        if (!ReadU32(memory, entriesBase + static_cast<uint32_t>(mid) * 16U + 4U, flags)) {
+            return fallbackGuest();
+        }
+        if (flags == 0U) {
+            entryId = mid;
+        } else {
+            const int32_t startIdx = mid - static_cast<int32_t>(flags >> 24U) + 1;
+            if (startIdx < 0) {
+                return fallbackGuest();
+            }
+            int32_t idx = startIdx;
+            bool matched = false;
+            while (idx < entryCount) {
+                const uint32_t entryAddr = entriesBase + static_cast<uint32_t>(idx) * 16U;
+                uint32_t entryHash = 0U;
+                uint32_t entryFlags = 0U;
+                if (!ReadU32(memory, entryAddr, entryHash) ||
+                    !ReadU32(memory, entryAddr + 4U, entryFlags)) {
+                    return fallbackGuest();
+                }
+                if (entryHash != hash) {
+                    state.r[0] = 0U;
+                    mArchiveGetFileHits.fetch_add(1U, std::memory_order_relaxed);
+                    return Branch(state, nextPc, state.r[14]);
+                }
+                const uint32_t nameWordOff = entryFlags & 0x00FFFFFFU;
+                if (sfntBase + nameWordOff > dataBase) {
+                    state.r[0] = 0U;
+                    mArchiveGetFileHits.fetch_add(1U, std::memory_order_relaxed);
+                    return Branch(state, nextPc, state.r[14]);
+                }
+                const uint32_t namePtr = sfntBase + (nameWordOff << 2U);
+                bool eq = true;
+                for (size_t i = 0U; i <= pos; ++i) {
+                    uint8_t gb = 0U;
+                    if (!ReadU8(memory, namePtr + static_cast<uint32_t>(i), gb)) {
+                        return fallbackGuest();
+                    }
+                    if (gb != static_cast<uint8_t>(fullPath[i])) {
+                        eq = false;
+                        break;
+                    }
+                }
+                if (eq) {
+                    entryId = idx;
+                    matched = true;
+                    break;
+                }
+                ++idx;
+            }
+            if (!matched) {
+                // Exact match to 0x003FDC0C returning `idx` (`entryCount`), which
+                // then causes getFileImpl (0x003FD924) to see `entryId >= entryCount`,
+                // write 0 to `*outSize` (if non-null), and return 0.
+                entryId = idx;
+            }
+        }
+
+        if (entryId == -1) {
+            state.r[0] = 0U;
+            mArchiveGetFileHits.fetch_add(1U, std::memory_order_relaxed);
+            return Branch(state, nextPc, state.r[14]);
+        }
+
+        uint32_t outSizeVal = 0U;
+        uint32_t resultPtr = 0U;
+        if (entryId >= 0 && entryId < entryCount) {
+            const uint32_t entryAddr = entriesBase + static_cast<uint32_t>(entryId) * 16U;
+            uint32_t dataStart = 0U;
+            uint32_t dataEndOff = 0U;
+            if (!ReadU32(memory, entryAddr + 8U, dataStart) ||
+                !ReadU32(memory, entryAddr + 12U, dataEndOff)) {
+                return fallbackGuest();
+            }
+            if (dataStart <= dataEndOff) {
+                outSizeVal = dataEndOff - dataStart;
+                resultPtr = dataBase + dataStart;
+            }
+        }
+        if (outSizePtr != 0U) {
+            if (!WriteU32(memory, outSizePtr, outSizeVal)) {
+                return fallbackGuest();
+            }
+        }
+        state.r[0] = resultPtr;
+        mArchiveGetFileHits.fetch_add(1U, std::memory_order_relaxed);
+        return Branch(state, nextPc, state.r[14]);
     }
 
     // Direct vtable hook for `sead::SarcArchive::convertPathToEntryID(this, path)`.
@@ -1427,19 +1777,26 @@ class AlbwSafeStringAccelerator {
     std::array<bool, 7> mMapFactoryPatched{};
     std::array<bool, 4> mMapFixedPatched{};
     bool mRfindCallerPatched = false;
+    void* mHostWriteContext = nullptr;
+    bool (*mHostWriteBytesFn)(void* ctx, uint32_t addr, std::span<const uint8_t> bytes) noexcept = nullptr;
 
     std::atomic<uint32_t> mScopeActiveCount{0U};
     std::atomic<bool> mVerificationSettled{false};
     std::atomic<bool> mSignaturesVerified{false};
     std::atomic<bool> mSarcSlotAPatched{false};
     std::atomic<bool> mSarcSlotBPatched{false};
+    std::atomic<bool> mArchiveGetFileSlotAPatched{false};
+    std::atomic<bool> mArchiveGetFileSlotBPatched{false};
     std::atomic<uint32_t> mScopeHooksPatched{0U};
 
     std::atomic<uint64_t> mScopeEnters{0U};
     std::atomic<uint64_t> mScopeExits{0U};
     std::atomic<uint64_t> mScopeOverflowPassthroughs{0U};
+    mutable std::atomic<uint64_t> mScopeWriteFallbackHits{0U};
     std::atomic<uint64_t> mSarcConvertPathHits{0U};
     std::atomic<uint64_t> mSarcConvertPathFallbacks{0U};
+    std::atomic<uint64_t> mArchiveGetFileHits{0U};
+    std::atomic<uint64_t> mArchiveGetFileFallbacks{0U};
     std::atomic<uint64_t> mSlitScannerHits{0U};
     std::atomic<uint64_t> mBeforeAfterScannerHits{0U};
     std::atomic<uint64_t> mAreaTableScannerHits{0U};

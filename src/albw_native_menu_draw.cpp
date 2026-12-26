@@ -1929,18 +1929,30 @@ void DrawMinimap(StarboardCtr::TitleOverlayCanvas& canvas, AlbwMenuShared& share
         }
         shared.Menu.MinimapReenterGuard = false;
     }
+    const float fadeVis = std::clamp(1.0F - shared.Snapshot.ScreenFadeAlpha, 0.0F, 1.0F);
+    if (fadeVis <= 0.05F) {
+        return;
+    }
     const float rise =
         static_cast<float>(std::clamp((seconds - shared.Menu.MinimapUpAt) / kAlbwMinimapFadeSeconds, 0.0, 1.0));
     if (rise >= 1.0F) {
-        DrawMinimapWhole(canvas, shared, true, seconds);
+        if (fadeVis < 0.995F) {
+            FlightCanvas faded(canvas, 1.0F, 0.0F, 0.0F, fadeVis, true);
+            DrawMinimapWhole(faded, shared, true, seconds);
+        } else {
+            DrawMinimapWhole(canvas, shared, true, seconds);
+        }
         return;
     }
     const float eased = 1.0F - (1.0F - rise) * (1.0F - rise);
     const StarboardCtr::TitleOverlayRect square =
         AlbwComputeMenuLayout(canvas.Width(), canvas.Height(), shared.Snapshot.World).Minimap;
     const float scale = 0.55F + 0.45F * eased;
+    // Pass `fadeVis` (not `eased`) as chrome alpha during the scale-in pop so
+    // the gold border ring and (-) badge match the opaque ScreenRegion map
+    // interior from frame 0 with zero 2-frame ring-behind-map desync.
     FlightCanvas small(canvas, scale, (square.X + 0.5F * square.W) * (1.0F - scale),
-                       (square.Y + 0.5F * square.H) * (1.0F - scale), eased, true);
+                       (square.Y + 0.5F * square.H) * (1.0F - scale), fadeVis, true);
     DrawMinimapWhole(small, shared, false, seconds);
 }
 

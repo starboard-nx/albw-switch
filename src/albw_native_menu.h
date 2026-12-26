@@ -824,17 +824,19 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
     const AlbwMenuState& menu = shared.Menu;
     const AlbwGuestSnapshot& snapshot = shared.Snapshot;
     const bool alive = snapshot.MaxHp == 0U || snapshot.Hp > 0U;
+    const bool screenFadedOut = snapshot.ScreenFadeAlpha >= 0.95F;
     // Evaluate event grace using InputSeconds as well so Draw/Visible calls
     // preceding HandleInput on the first frame of a region crossing never drop
     // the minimap for a single frame.
     const bool eventGrace =
-        !menu.MinimapReenterGuard &&
+        !menu.MinimapReenterGuard && !screenFadedOut &&
         (menu.EventGrace ||
          (snapshot.EventActive && !menu.EventDialogLatched && menu.InputSeconds > 0.0 &&
           (menu.InputSeconds - menu.SteadyAt < kAlbwMinimapGraceSeconds)));
     return menu.MinimapEnabled && !menu.HideHud && snapshot.PlayerValid && alive &&
-           !snapshot.PauseMenuActive && !snapshot.KinstaMapActive && !snapshot.KinstaTutorialActive &&
-           (!snapshot.EventActive || eventGrace) && !menu.DialogVisible && !menu.LowerScreenShown &&
+           !screenFadedOut && !snapshot.PauseMenuActive && !snapshot.KinstaMapActive &&
+           !snapshot.KinstaTutorialActive && (!snapshot.EventActive || eventGrace) &&
+           !menu.DialogVisible && !menu.LowerScreenShown &&
            (menu.LowerHudPresent || menu.LowerHudDebounced) && menu.MapOnLower && !menu.LowerShaded;
 }
 
@@ -1051,19 +1053,20 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
     } else {
         menu.MapOnLower = false;
     }
+    const bool screenFadedOut = snapshot.ScreenFadeAlpha >= 0.95F;
     if (input.Blocked) {
         menu.HeldAt = input.Seconds;
         menu.SteadyAt = input.Seconds;
-    } else if (!snapshot.EventActive) {
+    } else if (!snapshot.EventActive && !screenFadedOut) {
         menu.SteadyAt = input.Seconds;
         menu.EventDialogLatched = false;
-    } else if (menu.DialogVisible || menu.LowerShaded) {
+    } else if (menu.DialogVisible || menu.LowerShaded || screenFadedOut) {
         menu.EventDialogLatched = true;
     }
-    if (menu.DialogVisible || menu.LowerShaded) {
+    if (menu.DialogVisible || menu.LowerShaded || screenFadedOut) {
         menu.MinimapReenterGuard = true;
     }
-    menu.EventGrace = snapshot.EventActive && !menu.EventDialogLatched &&
+    menu.EventGrace = snapshot.EventActive && !menu.EventDialogLatched && !screenFadedOut &&
                       (input.Seconds - menu.SteadyAt < kAlbwMinimapGraceSeconds);
     // Track minimap visibility transitions on every host frame (including hidden
     // frames where Draw is not invoked) so MinimapUpAt and frame-counted
