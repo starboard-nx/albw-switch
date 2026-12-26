@@ -540,7 +540,11 @@ void PlanAlbwBootRomFsWarm(
     const StarboardCtr::TitleRomFsReader& reader,
     std::vector<StarboardCtr::TitleRomFsWarmRange>& outRanges,
     uint64_t* outSyncPrefixBytes) {
-    const auto warmStats = PlanAlbwBootRomFsWarmRanges(reader, outRanges, outSyncPrefixBytes);
+    // CtrLayeredRomFs::BuildWithWarmPlan invokes PlanBootWarmRanges after
+    // BuildVirtualFiles has already promoted sync-preloaded files to
+    // MemoryBuffer (filtered out by reader.LocateFile), so syncSkipBudgetBytes=0.
+    const auto warmStats = PlanAlbwBootRomFsWarmRanges(
+        reader, outRanges, outSyncPrefixBytes, 0U, QueryAlbwRomFsWarmBudgetBytes());
     std::fprintf(
         stderr,
         "ALBW_BOOT_ROMFS_WARM_PLAN ranges=%zu bytes=%llu (%.2f MiB) budget=%llu (%.0f MiB) "

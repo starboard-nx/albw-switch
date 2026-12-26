@@ -594,17 +594,22 @@ inline AlbwRomFsPreloadStats BuildAlbwBootVirtualRomFsFiles(
 }
 
 // Metadata-only planner for non-blocking background RomFS warming into the
-// shared CtrRomFsBlockCache. Skips files already resident in the synchronous
-// boot preload prefix, preserves priority order (hotspots -> regional text ->
-// short streams -> Jack.bcsar -> Hyrule -> early dungeons -> Lorule -> remaining
-// dungeons), performs zero payload reads, and sets *outSyncPrefixBytes = 0 so
+// shared CtrRomFsBlockCache. When invoked from CtrLayeredRomFs::BuildWithWarmPlan
+// after BuildVirtualFiles, every synchronously preloaded file has already been
+// promoted to ExtentSource::MemoryBuffer and is automatically omitted by
+// reader.LocateFile, so syncSkipBudgetBytes defaults to 0 (no double-skip of
+// the hottest post-sync hotspots / regional archives). Callers using a raw
+// unfiltered RomFS reader may still pass an explicit syncSkipBudgetBytes cap.
+// Preserves priority order (hotspots -> regional text -> short streams ->
+// Jack.bcsar -> Hyrule -> early dungeons -> Lorule -> remaining dungeons),
+// performs zero payload reads, and sets *outSyncPrefixBytes = 0 so
 // StartBootRomFsBackgroundWarm adds zero synchronous boot latency while keeping
 // virtual RomFS sizes and v0.2.0 savestate compatibility 100% untouched.
 inline AlbwRomFsWarmPlanStats PlanAlbwBootRomFsWarmRanges(
     const StarboardCtr::TitleRomFsReader& reader,
     std::vector<StarboardCtr::TitleRomFsWarmRange>& outRanges,
     uint64_t* outSyncPrefixBytes = nullptr,
-    uint64_t syncSkipBudgetBytes = QueryAlbwRomFsPreloadBudgetBytes(),
+    uint64_t syncSkipBudgetBytes = 0U,
     uint64_t warmBudgetBytes = QueryAlbwRomFsWarmBudgetBytes()) {
     outRanges.clear();
     if (outSyncPrefixBytes != nullptr) {

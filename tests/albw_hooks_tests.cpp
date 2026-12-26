@@ -12624,6 +12624,52 @@ int main() {
         Require(tinyWarmStats.BytesPlanned <= 600U && tinyWarmStats.FilesSkippedBudget > 0U,
                 "PlanAlbwBootRomFsWarmRanges strictly enforces warm budget cap");
 
+        // Post-BuildVirtualFiles reader (where sync-resident files are already
+        // omitted by LocateFile, matching CtrLayeredRomFs::BuildWithWarmPlan):
+        // PlanAlbwBootRomFsWarm must NOT double-skip the hottest remaining files.
+        struct FilteredCtx {
+            const SynthRomFs* Rom = nullptr;
+            const std::unordered_set<uint64_t>* SyncOffsets = nullptr;
+        } filteredCtx{&rom, &syncOffsets};
+        StarboardCtr::TitleRomFsReader postSyncReader{};
+        postSyncReader.Context = &filteredCtx;
+        postSyncReader.LocateFile = [](void* ctx, std::string_view relPath, uint64_t* outOff,
+                                       uint64_t* outSize) -> bool {
+            const auto& fc = *static_cast<const FilteredCtx*>(ctx);
+            for (const auto& f : fc.Rom->Files) {
+                if (f.Path == relPath) {
+                    if (fc.SyncOffsets->contains(f.Offset)) return false;
+                    if (outOff != nullptr) *outOff = f.Offset;
+                    if (outSize != nullptr) *outSize = f.Data.size();
+                    return true;
+                }
+            }
+            return false;
+        };
+        postSyncReader.ListFiles = [](void* ctx, std::string_view dirPrefix,
+                                      std::vector<std::string>& outPaths) {
+            const auto& fc = *static_cast<const FilteredCtx*>(ctx);
+            for (const auto& f : fc.Rom->Files) {
+                if (fc.SyncOffsets->contains(f.Offset)) continue;
+                std::string full = "/" + f.Path;
+                if (dirPrefix.empty() || full.starts_with(dirPrefix)) {
+                    outPaths.push_back(std::move(full));
+                }
+            }
+        };
+        std::vector<StarboardCtr::TitleRomFsWarmRange> postSyncRanges;
+        uint64_t postSyncPref = 777U;
+        PlanAlbwBootRomFsWarm(postSyncReader, postSyncRanges, &postSyncPref);
+        bool postSyncHasField16 = false;
+        bool postSyncHasJack = false;
+        for (const auto& r : postSyncRanges) {
+            if (r.AbsoluteOffset == 5000U && r.Size == 512U) postSyncHasField16 = true;
+            if (r.AbsoluteOffset == 40000U && r.Size == 1024U) postSyncHasJack = true;
+        }
+        Require(postSyncPref == 0U && postSyncHasField16 && postSyncHasJack &&
+                    postSyncRanges.size() == warmRanges.size(),
+                "PlanAlbwBootRomFsWarm does not double-skip post-sync hotspots when LocateFile filters MemoryBuffer files");
+
         // 3) Optional real romfs.bin verification via env var (zero hardcoded host paths in git).
         if (const char* romfsEnv = std::getenv("ALBW_TEST_ROMFS_BIN");
             romfsEnv != nullptr && romfsEnv[0] != '\0') {
