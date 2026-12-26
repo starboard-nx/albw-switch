@@ -536,4 +536,22 @@ void BuildAlbwBootVirtualRomFs(
         preloadStats.FilesFailedRead);
 }
 
+void PlanAlbwBootRomFsWarm(
+    const StarboardCtr::TitleRomFsReader& reader,
+    std::vector<StarboardCtr::TitleRomFsWarmRange>& outRanges,
+    uint64_t* outSyncPrefixBytes) {
+    const auto warmStats = PlanAlbwBootRomFsWarmRanges(reader, outRanges, outSyncPrefixBytes);
+    std::fprintf(
+        stderr,
+        "ALBW_BOOT_ROMFS_WARM_PLAN ranges=%zu bytes=%llu (%.2f MiB) budget=%llu (%.0f MiB) "
+        "skipped_sync=%zu skipped_budget=%zu\n",
+        warmStats.RangesPlanned,
+        static_cast<unsigned long long>(warmStats.BytesPlanned),
+        static_cast<double>(warmStats.BytesPlanned) / (1024.0 * 1024.0),
+        static_cast<unsigned long long>(warmStats.BudgetBytes),
+        static_cast<double>(warmStats.BudgetBytes) / (1024.0 * 1024.0),
+        warmStats.FilesSkippedSyncResident,
+        warmStats.FilesSkippedBudget);
+}
+
 } // namespace StarboardTitle

@@ -48,7 +48,8 @@ inline constexpr uint64_t kAlbwPreloadFullRamThresholdBytes =
     Fast::Deko3d::MemoryPolicy::kFullRamBytes;
 
 // Per-tier synchronous boot RomFS RAM preload caps (bounded <= 24 MiB so
-// Switch microSD mount stays fast; heavier archives cache via CtrRomFsBlockCache):
+// Switch microSD mount stays fast; heavier archives stream asynchronously via
+// PlanAlbwBootRomFsWarmRanges into CtrRomFsBlockCache):
 //   - Applet (<768 MiB non-zero):  12 MiB (boot-critical shaders, env, ActorProfile,
 //                                          ActorCommon, RegionBoot, common BCHs, LinkAnm2)
 //   - Lean (768..1407 MiB / 0):    16 MiB (100% of Stage 1 core + all 16 Lyt_*.arc: 15.07 MiB)
@@ -59,6 +60,18 @@ inline constexpr uint64_t kAlbwRomFsPreloadBudgetAppletBytes = 12ULL * 1024ULL *
 inline constexpr uint64_t kAlbwRomFsPreloadBudgetLeanBytes   = 16ULL * 1024ULL * 1024ULL;
 inline constexpr uint64_t kAlbwRomFsPreloadBudgetMediumBytes = 20ULL * 1024ULL * 1024ULL;
 inline constexpr uint64_t kAlbwRomFsPreloadBudgetFullBytes   = 24ULL * 1024ULL * 1024ULL;
+
+// Per-tier non-blocking background RomFS warm caps (streamed in preemptible
+// 128 KiB chunks into the shared CtrRomFsBlockCache while Title / File Select
+// run, skipping files already resident in the synchronous preload prefix):
+//   - Applet (<768 MiB non-zero):  16 MiB (safe in constrained ~380 MiB heap)
+//   - Lean (768..1407 MiB / 0):    48 MiB
+//   - Medium (1408..2559 MiB):     80 MiB
+//   - Full (>=2560 MiB):          128 MiB (fits well within Switch 168 MiB warm cap)
+inline constexpr uint64_t kAlbwRomFsWarmBudgetAppletBytes =  16ULL * 1024ULL * 1024ULL;
+inline constexpr uint64_t kAlbwRomFsWarmBudgetLeanBytes   =  48ULL * 1024ULL * 1024ULL;
+inline constexpr uint64_t kAlbwRomFsWarmBudgetMediumBytes =  80ULL * 1024ULL * 1024ULL;
+inline constexpr uint64_t kAlbwRomFsWarmBudgetFullBytes   = 128ULL * 1024ULL * 1024ULL;
 
 // Single-file safety caps:
 //   - Regular stage/UI/course archives: 4 MiB (largest IndoorLight is 2.79 MiB,
@@ -92,6 +105,32 @@ inline constexpr uint64_t kAlbwRomFsMaxShortStreamBytes  = 512ULL * 1024ULL;
         Fast::Deko3d::MemoryPolicy::QueryHeapCapacityBytes());
 #else
     return SelectAlbwRomFsPreloadBudgetBytes(0U, 0U);
+#endif
+}
+
+[[nodiscard]] constexpr uint64_t SelectAlbwRomFsWarmBudgetBytes(
+    uint64_t processTotalBytes, uint64_t heapCapacityBytes) noexcept {
+    const uint64_t effective =
+        Fast::Deko3d::MemoryPolicy::EffectiveRamBytes(processTotalBytes, heapCapacityBytes);
+    if (effective >= kAlbwPreloadFullRamThresholdBytes) {
+        return kAlbwRomFsWarmBudgetFullBytes;
+    }
+    if (effective >= kAlbwPreloadMediumRamThresholdBytes) {
+        return kAlbwRomFsWarmBudgetMediumBytes;
+    }
+    if (effective != 0U && effective < kAlbwPreloadAppletRamThresholdBytes) {
+        return kAlbwRomFsWarmBudgetAppletBytes;
+    }
+    return kAlbwRomFsWarmBudgetLeanBytes;
+}
+
+[[nodiscard]] inline uint64_t QueryAlbwRomFsWarmBudgetBytes() noexcept {
+#if defined(__SWITCH__)
+    return SelectAlbwRomFsWarmBudgetBytes(
+        Fast::Deko3d::MemoryPolicy::QueryProcessTotalBytes(),
+        Fast::Deko3d::MemoryPolicy::QueryHeapCapacityBytes());
+#else
+    return SelectAlbwRomFsWarmBudgetBytes(0U, 0U);
 #endif
 }
 
@@ -303,8 +342,21 @@ static_assert(
             kAlbwRomFsPreloadBudgetMediumBytes &&
         SelectAlbwRomFsPreloadBudgetBytes(3189ULL << 20, 3159ULL << 20) ==
             kAlbwRomFsPreloadBudgetFullBytes &&
-        SelectAlbwRomFsPreloadBudgetBytes(0U, 0U) == kAlbwRomFsPreloadBudgetLeanBytes,
-    "ALBW boot RomFS preload budgets must stay fast (<=24 MiB) and scale cleanly across Switch RAM tiers");
+        SelectAlbwRomFsPreloadBudgetBytes(0U, 0U) == kAlbwRomFsPreloadBudgetLeanBytes &&
+        kAlbwRomFsWarmBudgetAppletBytes <= kAlbwRomFsWarmBudgetLeanBytes &&
+        kAlbwRomFsWarmBudgetLeanBytes <= kAlbwRomFsWarmBudgetMediumBytes &&
+        kAlbwRomFsWarmBudgetMediumBytes <= kAlbwRomFsWarmBudgetFullBytes &&
+        kAlbwRomFsWarmBudgetFullBytes <= (144ULL << 20) &&
+        SelectAlbwRomFsWarmBudgetBytes(440ULL << 20, 380ULL << 20) ==
+            kAlbwRomFsWarmBudgetAppletBytes &&
+        SelectAlbwRomFsWarmBudgetBytes(1024ULL << 20, 1024ULL << 20) ==
+            kAlbwRomFsWarmBudgetLeanBytes &&
+        SelectAlbwRomFsWarmBudgetBytes(3285ULL << 20, 1536ULL << 20) ==
+            kAlbwRomFsWarmBudgetMediumBytes &&
+        SelectAlbwRomFsWarmBudgetBytes(3189ULL << 20, 3159ULL << 20) ==
+            kAlbwRomFsWarmBudgetFullBytes &&
+        SelectAlbwRomFsWarmBudgetBytes(0U, 0U) == kAlbwRomFsWarmBudgetLeanBytes,
+    "ALBW boot RomFS preload and background warm budgets must scale cleanly across Switch RAM tiers");
 
 struct AlbwRomFsPreloadStats {
     size_t FilesLoaded = 0U;
@@ -314,26 +366,53 @@ struct AlbwRomFsPreloadStats {
     size_t FilesFailedRead = 0U;
 };
 
-inline AlbwRomFsPreloadStats BuildAlbwBootVirtualRomFsFiles(
+struct AlbwRomFsWarmPlanStats {
+    size_t RangesPlanned = 0U;
+    uint64_t BytesPlanned = 0U;
+    uint64_t BudgetBytes = 0U;
+    size_t FilesSkippedSyncResident = 0U;
+    size_t FilesSkippedBudget = 0U;
+};
+
+namespace albw_boot_romfs_detail {
+
+struct PendingRomFsItem {
+    std::string Path;
+    uint64_t Offset = 0U;
+    uint64_t Size = 0U;
+};
+
+// Shared metadata-only candidate walker for both the synchronous boot preload
+// (<= 24 MiB) and the non-blocking background warm planner (up to 128 MiB).
+// Keeps exact admission parity so background warming never double-caches files
+// already resident in CtrLayeredRomFs static extents.
+inline void CollectAlbwBootRomFsPlan(
     const StarboardCtr::TitleRomFsReader& reader,
-    std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles,
-    uint64_t budgetBytes = QueryAlbwRomFsPreloadBudgetBytes()) {
-    AlbwRomFsPreloadStats stats{};
-    stats.BudgetBytes = budgetBytes;
-    if (reader.LocateFile == nullptr || reader.ReadRange == nullptr || budgetBytes == 0U) {
-        return stats;
+    uint64_t syncBudgetBytes,
+    uint64_t warmBudgetBytes,
+    std::vector<PendingRomFsItem>* outSyncPending,
+    std::vector<StarboardCtr::TitleRomFsWarmRange>* outWarmRanges,
+    size_t* outSyncSkippedBudget,
+    size_t* outWarmSkippedSyncResident,
+    size_t* outWarmSkippedBudget,
+    uint64_t* outWarmBytesPlanned) {
+    if (reader.LocateFile == nullptr) {
+        return;
     }
 
-    struct PendingRead {
-        std::string Path;
-        uint64_t Offset = 0U;
-        uint64_t Size = 0U;
-    };
+    if (outSyncPending != nullptr) {
+        outSyncPending->reserve(1152U);
+    }
+    if (outWarmRanges != nullptr) {
+        outWarmRanges->reserve(512U);
+    }
 
-    std::vector<PendingRead> pending;
-    pending.reserve(1152U);
     std::unordered_set<std::string> seen;
-    uint64_t plannedBytes = 0U;
+    uint64_t plannedSyncBytes = 0U;
+    uint64_t plannedWarmBytes = 0U;
+    size_t syncSkippedBudget = 0U;
+    size_t warmSkippedSync = 0U;
+    size_t warmSkippedBudget = 0U;
 
     const auto enqueuePath = [&](std::string_view rawPath, uint64_t maxSingleBytes) {
         while (!rawPath.empty() && rawPath.front() == '/') {
@@ -354,13 +433,27 @@ inline AlbwRomFsPreloadStats BuildAlbwBootVirtualRomFsFiles(
         if (fileSize == 0U || fileSize > maxSingleBytes) {
             return;
         }
-        if (fileSize > budgetBytes || plannedBytes > budgetBytes - fileSize) {
-            ++stats.FilesSkippedBudget;
+        if (syncBudgetBytes > 0U && fileSize <= syncBudgetBytes &&
+            plannedSyncBytes <= syncBudgetBytes - fileSize) {
+            seen.insert(key);
+            plannedSyncBytes += fileSize;
+            if (outSyncPending != nullptr) {
+                outSyncPending->push_back(PendingRomFsItem{std::move(key), absOffset, fileSize});
+            }
+            ++warmSkippedSync;
             return;
         }
-        seen.insert(key);
-        plannedBytes += fileSize;
-        pending.push_back(PendingRead{std::move(key), absOffset, fileSize});
+        ++syncSkippedBudget;
+        if (outWarmRanges == nullptr || warmBudgetBytes == 0U) {
+            return;
+        }
+        if (fileSize > warmBudgetBytes || plannedWarmBytes > warmBudgetBytes - fileSize) {
+            ++warmSkippedBudget;
+            return;
+        }
+        seen.insert(std::move(key));
+        plannedWarmBytes += fileSize;
+        outWarmRanges->push_back(StarboardCtr::TitleRomFsWarmRange{absOffset, fileSize});
     };
 
     const auto enqueueDir = [&](std::string_view dirPrefix, uint64_t maxSingleBytes,
@@ -409,23 +502,22 @@ inline AlbwRomFsPreloadStats BuildAlbwBootVirtualRomFsFiles(
     }
     enqueueArchivePrefix("/Archive/Lyt_");
 
-    // Stage 2a: All World/Byaml configs (334 files, ~4.92 MiB -> fits 100% in
+    // Stage 2a: All World/Byaml configs (334+ files, ~5.35 MiB -> fits 100% in
     // 20 MiB Medium) and GetItem models/icons (~1.00 MiB).
     enqueueDir("/World/Byaml/", kAlbwRomFsMaxFileBytes);
     enqueueDir("/World/GetItem/", kAlbwRomFsMaxFileBytes);
 
     // Stage 2b: High-traffic Hyrule hotspots (Kakariko, Hyrule Castle, etc.)
-    // fit into the remaining ~3 MiB of the 24 MiB Full tier before heavier
-    // multi-language text sweeps and sound banks (which stream smoothly via
-    // CtrRomFsBlockCache without adding ~2.3 s to synchronous Switch boot).
+    // fit into the remaining ~3 MiB of the 24 MiB Full tier; any overflow
+    // becomes the highest-priority background warm ranges.
     for (std::string_view path : kAlbwPriorityStageRomFsPaths) {
         enqueuePath(path, kAlbwRomFsMaxFileBytes);
     }
 
     // Stage 3: Regional localized text/UI/font directories (excluding Manual/),
     // short fanfare/jingle streams (<= 512 KiB), primary sound bank
-    // (World/Sound/Jack.bcsar, 28.03 MiB, included only when an explicit larger
-    // budget is requested), and remaining FieldLight*.szs / IndoorLight*.szs.
+    // (World/Sound/Jack.bcsar, 28.03 MiB), and remaining FieldLight*.szs /
+    // IndoorLight*.szs.
     for (std::string_view langPrefix : kAlbwRegionalLangPrefixes) {
         enqueueDir(langPrefix, kAlbwRomFsMaxFileBytes, "/Manual/");
     }
@@ -436,7 +528,8 @@ inline AlbwRomFsPreloadStats BuildAlbwBootVirtualRomFsFiles(
     enqueueArchivePrefix("/Archive/IndoorLight");
 
     // Stage 4: Early-dungeon common BCHs & map textures, then early dungeons,
-    // Hyrule caves, remaining Course/Layout assets, and Lorule stages up to cap.
+    // Hyrule caves, remaining Course/Layout assets, Lorule stages, and all
+    // remaining dungeons (House of Gales, Lorule temples, etc.) up to cap.
     for (std::string_view path : kAlbwEarlyDungeonAuxRomFsPaths) {
         enqueuePath(path, kAlbwRomFsMaxFileBytes);
     }
@@ -448,16 +541,41 @@ inline AlbwRomFsPreloadStats BuildAlbwBootVirtualRomFsFiles(
     for (size_t i = 4U; i < kAlbwSecondaryArchivePrefixes.size(); ++i) {
         enqueueArchivePrefix(kAlbwSecondaryArchivePrefixes[i]);
     }
+    enqueueArchivePrefix("/Archive/Dungeon");
+
+    if (outSyncSkippedBudget != nullptr) *outSyncSkippedBudget = syncSkippedBudget;
+    if (outWarmSkippedSyncResident != nullptr) *outWarmSkippedSyncResident = warmSkippedSync;
+    if (outWarmSkippedBudget != nullptr) *outWarmSkippedBudget = warmSkippedBudget;
+    if (outWarmBytesPlanned != nullptr) *outWarmBytesPlanned = plannedWarmBytes;
+}
+
+} // namespace albw_boot_romfs_detail
+
+inline AlbwRomFsPreloadStats BuildAlbwBootVirtualRomFsFiles(
+    const StarboardCtr::TitleRomFsReader& reader,
+    std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles,
+    uint64_t budgetBytes = QueryAlbwRomFsPreloadBudgetBytes()) {
+    AlbwRomFsPreloadStats stats{};
+    stats.BudgetBytes = budgetBytes;
+    if (reader.LocateFile == nullptr || reader.ReadRange == nullptr || budgetBytes == 0U) {
+        return stats;
+    }
+
+    std::vector<albw_boot_romfs_detail::PendingRomFsItem> pending;
+    albw_boot_romfs_detail::CollectAlbwBootRomFsPlan(
+        reader, budgetBytes, 0U, &pending, nullptr,
+        &stats.FilesSkippedBudget, nullptr, nullptr, nullptr);
 
     // Sort by ascending base RomFS byte offset so Switch microSD reads execute in
     // a single forward sequential sweep with minimal seeks.
     std::sort(pending.begin(), pending.end(),
-              [](const PendingRead& a, const PendingRead& b) noexcept {
+              [](const albw_boot_romfs_detail::PendingRomFsItem& a,
+                 const albw_boot_romfs_detail::PendingRomFsItem& b) noexcept {
                   return a.Offset < b.Offset;
               });
 
     outFiles.reserve(outFiles.size() + pending.size());
-    for (const PendingRead& item : pending) {
+    for (const albw_boot_romfs_detail::PendingRomFsItem& item : pending) {
         std::vector<uint8_t> bytes(static_cast<size_t>(item.Size));
         if (!reader.ReadRange(reader.Context, item.Offset, bytes)) {
             ++stats.FilesFailedRead;
@@ -472,6 +590,37 @@ inline AlbwRomFsPreloadStats BuildAlbwBootVirtualRomFsFiles(
         stats.BytesLoaded += item.Size;
     }
 
+    return stats;
+}
+
+// Metadata-only planner for non-blocking background RomFS warming into the
+// shared CtrRomFsBlockCache. Skips files already resident in the synchronous
+// boot preload prefix, preserves priority order (hotspots -> regional text ->
+// short streams -> Jack.bcsar -> Hyrule -> early dungeons -> Lorule -> remaining
+// dungeons), performs zero payload reads, and sets *outSyncPrefixBytes = 0 so
+// StartBootRomFsBackgroundWarm adds zero synchronous boot latency while keeping
+// virtual RomFS sizes and v0.2.0 savestate compatibility 100% untouched.
+inline AlbwRomFsWarmPlanStats PlanAlbwBootRomFsWarmRanges(
+    const StarboardCtr::TitleRomFsReader& reader,
+    std::vector<StarboardCtr::TitleRomFsWarmRange>& outRanges,
+    uint64_t* outSyncPrefixBytes = nullptr,
+    uint64_t syncSkipBudgetBytes = QueryAlbwRomFsPreloadBudgetBytes(),
+    uint64_t warmBudgetBytes = QueryAlbwRomFsWarmBudgetBytes()) {
+    outRanges.clear();
+    if (outSyncPrefixBytes != nullptr) {
+        *outSyncPrefixBytes = 0U;
+    }
+    AlbwRomFsWarmPlanStats stats{};
+    stats.BudgetBytes = warmBudgetBytes;
+    if (reader.LocateFile == nullptr || warmBudgetBytes == 0U) {
+        return stats;
+    }
+
+    albw_boot_romfs_detail::CollectAlbwBootRomFsPlan(
+        reader, syncSkipBudgetBytes, warmBudgetBytes, nullptr, &outRanges,
+        nullptr, &stats.FilesSkippedSyncResident, &stats.FilesSkippedBudget,
+        &stats.BytesPlanned);
+    stats.RangesPlanned = outRanges.size();
     return stats;
 }
 

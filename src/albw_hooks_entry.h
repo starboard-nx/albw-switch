@@ -26,5 +26,8 @@ bool AlbwPatchMessageTextOutOfLine(std::span<uint8_t> data) noexcept;
 [[nodiscard]] bool AlbwSuppressInputFrameDelayOutOfLine() noexcept;
 void BuildAlbwBootVirtualRomFs(const StarboardCtr::TitleRomFsReader& reader,
                                std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles);
+void PlanAlbwBootRomFsWarm(const StarboardCtr::TitleRomFsReader& reader,
+                           std::vector<StarboardCtr::TitleRomFsWarmRange>& outRanges,
+                           uint64_t* outSyncPrefixBytes);
 
 } // namespace StarboardTitle

@@ -9603,13 +9603,15 @@ int main() {
             }
         }
 
-        // Verify RAM-tiered unmodified RomFS boot preloader + legacy savestate rescue registration.
+        // Verify RAM-tiered unmodified RomFS boot preloader + async background warm
+        // planner + legacy savestate rescue registration.
         {
             RegisterTitleHooks();
             const auto& titleHooks = StarboardCtr::GetTitleHooks();
             Require(titleHooks.BuildVirtualRomFsFiles == &BuildAlbwBootVirtualRomFs &&
+                        titleHooks.PlanBootRomFsWarmRanges == &PlanAlbwBootRomFsWarm &&
                         titleHooks.BuildLegacyVirtualRomFsFiles != nullptr,
-                    "ALBW registers unmodified RAM-tiered boot RomFS preloader while keeping legacy savestate rescue intact");
+                    "ALBW registers unmodified RAM-tiered boot RomFS preloader, async warm planner, and legacy savestate rescue");
         }
 
         sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset, 0.0F);
@@ -12564,6 +12566,64 @@ int main() {
         Require(tinyStats.BytesLoaded <= 700U && tinyStats.FilesSkippedBudget > 0U,
                 "ALBW boot RomFS strictly enforces byte budget and tracks skipped count");
 
+        // 2b) Non-blocking background RomFS warm planner: RAM-tiered budgets,
+        //     zero ReadRange calls (metadata-only), syncPrefixBytes == 0,
+        //     disjoint from sync-resident files, includes skipped Jack.bcsar /
+        //     DungeonWater / FieldLight while excluding Manual & giant .bcstm.
+        Require(SelectAlbwRomFsWarmBudgetBytes(440ULL << 20, 380ULL << 20) ==
+                    kAlbwRomFsWarmBudgetAppletBytes &&
+                    kAlbwRomFsWarmBudgetAppletBytes == (16ULL << 20) &&
+                    SelectAlbwRomFsWarmBudgetBytes(1024ULL << 20, 1024ULL << 20) ==
+                    kAlbwRomFsWarmBudgetLeanBytes &&
+                    kAlbwRomFsWarmBudgetLeanBytes == (48ULL << 20) &&
+                    SelectAlbwRomFsWarmBudgetBytes(3285ULL << 20, 1536ULL << 20) ==
+                    kAlbwRomFsWarmBudgetMediumBytes &&
+                    kAlbwRomFsWarmBudgetMediumBytes == (80ULL << 20) &&
+                    SelectAlbwRomFsWarmBudgetBytes(3189ULL << 20, 3159ULL << 20) ==
+                    kAlbwRomFsWarmBudgetFullBytes &&
+                    kAlbwRomFsWarmBudgetFullBytes == (128ULL << 20) &&
+                    SelectAlbwRomFsWarmBudgetBytes(0U, 0U) == kAlbwRomFsWarmBudgetLeanBytes,
+                "ALBW async RomFS warm budgets scale cleanly across Applet/Lean/Medium/Full tiers");
+        rom.Files.push_back({"Archive/DungeonWater.szs", 110000U, std::vector<uint8_t>(512U, 0xCCU), false});
+        rom.ReadOffsets.clear();
+        std::vector<StarboardCtr::TitleRomFsWarmRange> warmRanges;
+        uint64_t syncPrefixBytes = 12345U;
+        const auto warmStats = PlanAlbwBootRomFsWarmRanges(
+            reader, warmRanges, &syncPrefixBytes, 700U, 64ULL * 1024ULL);
+        Require(rom.ReadOffsets.empty() && syncPrefixBytes == 0U,
+                "PlanAlbwBootRomFsWarmRanges is metadata-only (zero ReadRange I/O) and sets syncPrefixBytes=0");
+        Require(warmStats.RangesPlanned == warmRanges.size() &&
+                    warmStats.RangesPlanned > 0U &&
+                    warmStats.FilesSkippedSyncResident == tinyOut.size() &&
+                    warmStats.BytesPlanned <= 64ULL * 1024ULL,
+                "PlanAlbwBootRomFsWarmRanges skips sync-resident prefix and queues remaining hot ranges");
+        std::unordered_set<uint64_t> syncOffsets;
+        for (const auto& sf : tinyOut) {
+            uint64_t off = 0U;
+            uint64_t sz = 0U;
+            if (reader.LocateFile(reader.Context, sf.Path, &off, &sz)) {
+                syncOffsets.insert(off);
+            }
+        }
+        bool warmOverlapSync = false;
+        bool warmHasJack = false;
+        bool warmHasDungeonWater = false;
+        bool warmHasManualOrGiant = false;
+        for (const auto& r : warmRanges) {
+            if (syncOffsets.contains(r.AbsoluteOffset)) warmOverlapSync = true;
+            if (r.AbsoluteOffset == 40000U && r.Size == 1024U) warmHasJack = true;
+            if (r.AbsoluteOffset == 110000U && r.Size == 512U) warmHasDungeonWater = true;
+            if (r.AbsoluteOffset == 20000U || r.AbsoluteOffset == 80000U) warmHasManualOrGiant = true;
+        }
+        Require(!warmOverlapSync && warmHasJack && warmHasDungeonWater && !warmHasManualOrGiant,
+                "Warm ranges are disjoint from sync preload, include Jack.bcsar & DungeonWater, exclude Manual/giant BGM");
+        // Tight warm budget strictly caps planned warm bytes.
+        std::vector<StarboardCtr::TitleRomFsWarmRange> tinyWarm;
+        const auto tinyWarmStats = PlanAlbwBootRomFsWarmRanges(
+            reader, tinyWarm, &syncPrefixBytes, 700U, 600U);
+        Require(tinyWarmStats.BytesPlanned <= 600U && tinyWarmStats.FilesSkippedBudget > 0U,
+                "PlanAlbwBootRomFsWarmRanges strictly enforces warm budget cap");
+
         // 3) Optional real romfs.bin verification via env var (zero hardcoded host paths in git).
         if (const char* romfsEnv = std::getenv("ALBW_TEST_ROMFS_BIN");
             romfsEnv != nullptr && romfsEnv[0] != '\0') {
@@ -12669,13 +12729,13 @@ int main() {
                 }
             };
 
-            const std::array<uint64_t, 4> kBudgets{{
-                kAlbwRomFsPreloadBudgetAppletBytes,
-                kAlbwRomFsPreloadBudgetLeanBytes,
-                kAlbwRomFsPreloadBudgetMediumBytes,
-                kAlbwRomFsPreloadBudgetFullBytes,
+            const std::array<std::pair<uint64_t, uint64_t>, 4> kTierBudgets{{
+                {kAlbwRomFsPreloadBudgetAppletBytes, kAlbwRomFsWarmBudgetAppletBytes},
+                {kAlbwRomFsPreloadBudgetLeanBytes, kAlbwRomFsWarmBudgetLeanBytes},
+                {kAlbwRomFsPreloadBudgetMediumBytes, kAlbwRomFsWarmBudgetMediumBytes},
+                {kAlbwRomFsPreloadBudgetFullBytes, kAlbwRomFsWarmBudgetFullBytes},
             }};
-            for (uint64_t b : kBudgets) {
+            for (const auto& [b, wb] : kTierBudgets) {
                 rctx.LastReadOffset = 0U;
                 rctx.Ascending = true;
                 std::vector<StarboardCtr::TitleVirtualRomFsFile> vf;
@@ -12702,10 +12762,18 @@ int main() {
                     Require(!foundJack && foundField16,
                             "Full 24 MiB fast boot tier preloads FieldLight16.szs while keeping 28 MiB Jack.bcsar off synchronous boot");
                 }
-                std::printf("ALBW_REAL_ROMFS_TEST budget=%lluMiB files=%zu bytes=%.2fMiB skipped=%zu jack=%d fl16=%d\n",
+                std::vector<StarboardCtr::TitleRomFsWarmRange> wr;
+                uint64_t syncPref = 999U;
+                const auto wst = PlanAlbwBootRomFsWarmRanges(realReader, wr, &syncPref, b, wb);
+                Require(syncPref == 0U && wst.RangesPlanned > 0U && wst.BytesPlanned <= wb &&
+                            wst.FilesSkippedSyncResident == st.FilesLoaded,
+                        "Real romfs.bin warm plan skips exact sync-resident files and fits within RAM-tiered warm budget");
+                std::printf("ALBW_REAL_ROMFS_TEST sync=%lluMiB(%zu,%.2fMiB) warm=%lluMiB(%zu,%.2fMiB) jack=%d fl16=%d\n",
                             static_cast<unsigned long long>(b >> 20U), st.FilesLoaded,
                             static_cast<double>(st.BytesLoaded) / (1024.0 * 1024.0),
-                            st.FilesSkippedBudget, foundJack ? 1 : 0, foundField16 ? 1 : 0);
+                            static_cast<unsigned long long>(wb >> 20U), wst.RangesPlanned,
+                            static_cast<double>(wst.BytesPlanned) / (1024.0 * 1024.0),
+                            foundJack ? 1 : 0, foundField16 ? 1 : 0);
             }
         }
     }

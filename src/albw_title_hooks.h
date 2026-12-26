@@ -1056,10 +1056,13 @@ inline void RegisterTitleHooks() noexcept {
     h.SuppressInputFrameDelay = &AlbwSuppressInputFrameDelayOutOfLine;
     // RAM-tiered sequential boot RomFS preload of the boot-critical unmodified
     // vanilla-weight prefix (12/16/20/24 MiB by available Switch RAM so Switch
-    // mount stays fast while CtrRomFsBlockCache warms heavier archives; 100%
-    // cross-tier savestate compatible and lower priority than user mods), while
-    // keeping legacy multi-region savestate rescue intact for Builds 5/6/7.
+    // mount stays fast; 100% cross-tier savestate compatible and lower priority
+    // than user mods), paired with non-blocking background warming of the
+    // remaining hot Hyrule/Lorule/Dungeon/Jack.bcsar archives into the shared
+    // CtrRomFsBlockCache during Title/File Select, while keeping legacy
+    // multi-region savestate rescue intact for Builds 5/6/7.
     h.BuildVirtualRomFsFiles = &BuildAlbwBootVirtualRomFs;
+    h.PlanBootRomFsWarmRanges = &PlanAlbwBootRomFsWarm;
     h.BuildLegacyVirtualRomFsFiles = &BuildAlbwLegacyOverworldLodVirtualRomFsFiles;
     // Standard CTR Memory Mode 2 (96 MiB) + two targeted heap sizing patches:
     //  1. ResMgr::initialize (0x00103E9C, identical across EU/NA/JP): expand
