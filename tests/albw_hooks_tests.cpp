@@ -6503,20 +6503,25 @@ void TestMsbtParserAndWave1Extras() {
                 "HUD places [Y] snugly left of [X] and disables virtual touch cursor on File Select");
 
         // 7q. TitleHooks: DefaultTriggersAsShoulders, ButtonMapActionLabels,
-        //     101 built-in BootPrewarmTextures (27 blocking UI + 34 IndoorW2_A0
-        //     opening-room + 40 background world), HiddenUntilPressed HoldPlus
-        //     CutsceneSkip with Zelda Gold accent, and crisp vector body font.
+        //     160 built-in BootPrewarmTextures (27 blocking UI + 34 IndoorW2_A0
+        //     opening-room + 14 non-blocking UI/font/HUD + 45 Map/Blacksmith/
+        //     Castle/Kakariko/common + 40 background world), HiddenUntilPressed
+        //     HoldPlus CutsceneSkip with Zelda Gold accent, and crisp vector body font.
         RegisterTitleHooks();
         const auto& hooksReg = StarboardCtr::GetTitleHooks();
         size_t blockingUiSeeds = 0U;
+        size_t nonBlockingUiSeeds = 0U;
         size_t nonBlockingWorldSeeds = 0U;
         bool hasCrestOrbSeeds = false;
         size_t crestOrbMatches = 0U;
         size_t openingRoomMatches = 0U;
+        size_t earlyOverworldAndHudMatches = 0U;
         for (size_t i = 0U; i < hooksReg.BootPrewarmTextures.size(); ++i) {
             const auto& seed = hooksReg.BootPrewarmTextures[i];
             if (seed.UiTexture && seed.Blocking) {
                 ++blockingUiSeeds;
+            } else if (seed.UiTexture && !seed.Blocking) {
+                ++nonBlockingUiSeeds;
             } else if (!seed.UiTexture && !seed.Blocking) {
                 ++nonBlockingWorldSeeds;
             }
@@ -6539,6 +6544,16 @@ void TestMsbtParserAndWave1Extras() {
                 !seed.UiTexture && !seed.Blocking && i >= 27U && i < 61U) {
                 ++openingRoomMatches;
             }
+            // Key USA font sheet, overworld map, Blacksmith House, Hyrule Castle,
+            // and Kakariko Village seeds sit right after IndoorW2_A0 (61..119).
+            if ((seed.Hash == 0x6e6bee6b031136f8ULL || // USA regional font sheet
+                 seed.Hash == 0x6cfa2af33cdbf1f0ULL || // FieldLLight overworld map
+                 seed.Hash == 0x4b20ff684f668a79ULL || // Blacksmith House NPC
+                 seed.Hash == 0xfcd7c15c9ae49efeULL || // Hyrule Castle exterior
+                 seed.Hash == 0xad2c6e05b60ad178ULL) && // Kakariko Village arch
+                !seed.Blocking && i >= 61U && i < 120U) {
+                ++earlyOverworldAndHudMatches;
+            }
         }
         hasCrestOrbSeeds = (crestOrbMatches == 3U);
         Require(hooksReg.DefaultTriggersAsShoulders &&
@@ -6546,9 +6561,11 @@ void TestMsbtParserAndWave1Extras() {
                     hooksReg.ButtonMapActionLabels[5] == "R (Shield)" &&
                     hooksReg.ButtonMapActionLabels[6] == "ZL (Map Out)" &&
                     hooksReg.ButtonMapActionLabels[7] == "ZR (Map In)" &&
-                    hooksReg.BootPrewarmTextures.size() == 101U &&
-                    blockingUiSeeds == 27U && nonBlockingWorldSeeds == 74U &&
+                    hooksReg.BootPrewarmTextures.size() == 160U &&
+                    blockingUiSeeds == 27U && nonBlockingUiSeeds == 14U &&
+                    nonBlockingWorldSeeds == 119U &&
                     hasCrestOrbSeeds && openingRoomMatches == 6U &&
+                    earlyOverworldAndHudMatches == 5U &&
                     !hooksReg.MenuTheme.UseGameTitleFont &&
                     !hooksReg.MenuTheme.UseGameOverlayTitleFont &&
                     !hooksReg.MenuTheme.PreferGameBodyFont &&
@@ -6556,7 +6573,7 @@ void TestMsbtParserAndWave1Extras() {
                     hooksReg.CutsceneSkip.ConsumePlusWhileActive &&
                     hooksReg.CutsceneSkip.HiddenUntilPressed &&
                     hooksReg.CutsceneSkip.AccentRgba32 == StarboardCtr::kCutsceneSkipAccentGold,
-                "TitleHooks configure triggers, button labels, 101 boot prewarm seeds (27 blocking UI + 34 IndoorW2_A0 + 40 world), HiddenUntilPressed HoldPlus CutsceneSkip, and crisp Settings vector title font");
+                "TitleHooks configure triggers, button labels, 160 boot prewarm seeds (27 blocking UI + 34 IndoorW2_A0 + 14 non-blocking UI/font/HUD + 45 Map/Blacksmith/Castle/Kakariko + 40 world), HiddenUntilPressed HoldPlus CutsceneSkip, and crisp Settings vector title font");
 
         // 7r. Exact FieldMap->mapPane minimap centring zoomed out, mid-zoom, and zoomed in,
         //     plus multiple (2+) simultaneous objective X markers surviving zoom-in without drop.

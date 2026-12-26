@@ -748,7 +748,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     return p;
 }
 
-inline constexpr std::array<StarboardCtr::BootPrewarmTextureSeed, 101> kAlbwBootPrewarmTextures{{
+inline constexpr std::array<StarboardCtr::BootPrewarmTextureSeed, 160> kAlbwBootPrewarmTextures{{
     // Blocking Title & File Select UI / logo / emblem / crest / orb seeds first
     // so Frame-0 Title and File Select render at full HD with zero native flash.
     {0xde6f4b403c865006ULL, true, 128U, 256U, 0U, true, true},
@@ -819,6 +819,76 @@ inline constexpr std::array<StarboardCtr::BootPrewarmTextureSeed, 101> kAlbwBoot
     {0xee6cf4fd04f9f66cULL, true, 256U, 256U, 13U, false, false},
     {0xa5a732196b181e06ULL, true, 32U, 32U, 13U, false, false},
     {0x62a0835c6b52bf1cULL, true, 32U, 32U, 13U, false, false},
+    // Non-blocking USA regional font sheet and core gameplay HUD / menu UI
+    // seeds (UiTexture=true so large UI/font sheets keep 4096px streaming
+    // limits and skip 3D mipmaps without adding blocking boot latency):
+    {0x6e6bee6b031136f8ULL, true, 512U, 1024U, 11U, true, false},
+    {0xd9a6a64144c355adULL, true, 256U, 512U, 13U, true, false},
+    {0x92a2b9713bb69bc7ULL, true, 128U, 64U, 4U, true, false},
+    {0x5c5c79aa0e866660ULL, true, 256U, 32U, 9U, true, false},
+    {0x56aaaf491bfd916dULL, true, 256U, 256U, 13U, true, false},
+    {0xb2d87104bf77888aULL, true, 128U, 256U, 13U, true, false},
+    {0xebab952bc4939763ULL, true, 128U, 64U, 9U, true, false},
+    {0x754f1190ee074774ULL, true, 128U, 64U, 4U, true, false},
+    {0x1a15c07d32855994ULL, true, 32U, 32U, 9U, true, false},
+    {0x60f8a3b6430d28eaULL, true, 64U, 64U, 4U, true, false},
+    {0x6674b68e16bef693ULL, true, 128U, 32U, 13U, true, false},
+    {0x6e36272222b7f4d0ULL, true, 128U, 128U, 12U, true, false},
+    {0x9b9898d112be3a17ULL, true, 256U, 256U, 12U, true, false},
+    {0x2149b1035251fb8cULL, true, 32U, 32U, 13U, true, false},
+    // Hyrule overworld full map & corner minimap (Lyt_FieldLight.bch, keeps
+    // mipmaps for clean corner-minimap minification):
+    {0x6cfa2af33cdbf1f0ULL, true, 512U, 512U, 12U, false, false},
+    {0xba942cc5e62e280aULL, true, 256U, 256U, 12U, false, false},
+    // Blacksmith's House (IndoorW2_A18 / IndoorLight19.szs) & idr_Common.bch:
+    {0x8ca0c9416adc7e10ULL, true, 512U, 512U, 12U, false, false},
+    {0x8c48a201607688b7ULL, true, 512U, 512U, 12U, false, false},
+    {0xa1efc0285346795bULL, true, 256U, 256U, 12U, false, false},
+    {0x70bdddf0f49a8274ULL, true, 128U, 128U, 12U, false, false},
+    {0xb9cf01f8266df97eULL, true, 128U, 128U, 12U, false, false},
+    {0x4b20ff684f668a79ULL, true, 256U, 256U, 13U, false, false},
+    {0xef6172d42557643cULL, true, 256U, 256U, 13U, false, false},
+    {0x716de12d4779d9bbULL, true, 128U, 256U, 13U, false, false},
+    // Shared common overworld, mail, tunnel, wall-merge fissure, and multi-area
+    // architecture textures (fld_o_Common.bch & ActorCommon.szs):
+    {0xfc8361639237addcULL, true, 64U, 64U, 13U, false, false},
+    {0xacb0bf3524bba82cULL, true, 128U, 256U, 13U, false, false},
+    {0xca0d499e3ba8124eULL, true, 128U, 256U, 13U, false, false},
+    {0x8ab01ddfd79f6fd4ULL, true, 128U, 128U, 13U, false, false},
+    {0x57507b7233a49eddULL, true, 256U, 256U, 12U, false, false},
+    {0x8fc9d9b9b801c28dULL, true, 256U, 256U, 12U, false, false},
+    {0xe88eecfb06122219ULL, true, 256U, 256U, 7U, false, false},
+    {0x77adade58e0eee61ULL, true, 128U, 256U, 13U, false, false},
+    {0x7569e5fec964b154ULL, true, 64U, 64U, 13U, false, false},
+    {0x769c36560e904d44ULL, true, 128U, 128U, 13U, false, false},
+    // Hyrule Castle exterior (FieldLight_A17 / Archive/FieldLight18.szs):
+    {0xfcd7c15c9ae49efeULL, true, 256U, 512U, 13U, false, false},
+    {0x622224237a8b3360ULL, true, 64U, 128U, 13U, false, false},
+    {0xa2ace60d17b8172cULL, true, 64U, 64U, 13U, false, false},
+    {0xb9883bcf38f17d89ULL, true, 64U, 128U, 13U, false, false},
+    {0xe345089cab5531b0ULL, true, 128U, 64U, 13U, false, false},
+    {0x1910877d00fb48c4ULL, true, 64U, 64U, 13U, false, false},
+    {0xbf5ed2ad0e8c911bULL, true, 128U, 128U, 13U, false, false},
+    {0x7d51b714a0f48823ULL, true, 64U, 64U, 13U, false, false},
+    {0x471c380eefae165aULL, true, 128U, 128U, 13U, false, false},
+    {0x28ec9887345a63adULL, true, 128U, 128U, 13U, false, false},
+    {0x580680144e95fc45ULL, true, 128U, 128U, 13U, false, false},
+    {0x439635b3cd5bb63eULL, true, 128U, 128U, 13U, false, false},
+    {0xe8a0477066528539ULL, true, 64U, 64U, 13U, false, false},
+    // Kakariko Village (FieldLight_A15 / FieldLight16.szs), North Kakariko
+    // (FieldLight_A8 / FieldLight9.szs), and Link's House exterior (FieldLight27.szs):
+    {0xad2c6e05b60ad178ULL, true, 64U, 128U, 13U, false, false},
+    {0x16bf4bfbae788bbeULL, true, 128U, 256U, 13U, false, false},
+    {0x852eec7473495d0aULL, true, 128U, 128U, 13U, false, false},
+    {0xfaa80dce0c15c84bULL, true, 64U, 128U, 13U, false, false},
+    {0x1d83af3b5484d3e0ULL, true, 32U, 128U, 13U, false, false},
+    {0xa612125c382726d1ULL, true, 64U, 64U, 13U, false, false},
+    {0x715449f4fe528be9ULL, true, 64U, 64U, 13U, false, false},
+    {0x7f9b1909aa9c6c09ULL, true, 64U, 64U, 13U, false, false},
+    {0xbd11b34de5bb13cfULL, true, 64U, 64U, 13U, false, false},
+    {0x31652314287a2404ULL, true, 64U, 32U, 13U, false, false},
+    {0x23d38d2628ca76f2ULL, true, 64U, 16U, 13U, false, false},
+    {0xd5b22756bb356f60ULL, true, 32U, 64U, 13U, false, false},
     // Non-blocking background 3D world/terrain boot prewarm seeds.
     {0xa75df851c8f9f5beULL, true, 128U, 256U, 3U, false, false},
     {0x5c8a0682e199a6baULL, true, 64U, 64U, 13U, false, false},
@@ -880,7 +950,7 @@ static_assert([]() constexpr {
                 return false;
             }
             ++blockingUiCount;
-        } else if (e.UiTexture || e.Blocking) {
+        } else if (e.Blocking) {
             return false;
         }
         for (size_t j = i + 1U; j < kAlbwBootPrewarmTextures.size(); ++j) {
@@ -891,7 +961,7 @@ static_assert([]() constexpr {
         }
     }
     return blockingUiCount == 27U && blockingUiCount <= 64U;
-}(), "kAlbwBootPrewarmTextures must put 27 unique blocking UI seeds first followed by 74 non-blocking opening-room and world seeds");
+}(), "kAlbwBootPrewarmTextures must put 27 unique blocking UI seeds first followed by 133 unique non-blocking opening-room, UI/font/map, Blacksmith, Castle, Kakariko, and world seeds");
 
 inline void RegisterTitleHooks() noexcept {
     StarboardCtr::TitleHooks h{};
