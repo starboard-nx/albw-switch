@@ -29,7 +29,7 @@ inline std::atomic<bool>& AlbwTriggersAsShouldersTextFlag() noexcept {
     return flag;
 }
 
-inline constexpr std::array<AlbwTextReplacement, 41U> kAlbwCommonTextReplacements{{
+inline constexpr std::array<AlbwTextReplacement, 49U> kAlbwCommonTextReplacements{{
     // English: Getting the lamp.
     {u"Equip it\non the Touch Screen.", u"Equip it\nfrom the Items menu."},
     // English: The Maiamai Map icon on the map page.
@@ -82,11 +82,20 @@ inline constexpr std::array<AlbwTextReplacement, 41U> kAlbwCommonTextReplacement
     {u"\u30B9\u30E9\u30A4\u30C9\u30D1\u30C3\u30C9\u3067", u"\u5DE6\u306E\u30B9\u30C6\u30A3\u30C3\u30AF\u3067"},
     {u"\u3053\u306E\u30DC\u30BF\u30F3\u3092\u30BF\u30C3\u30C1\u3059\u308B\u3068", u"\u3053\u306E\u30DC\u30BF\u30F3\u3092\u304A\u3057\u3066\u307F\u308B\u3068"},
     {u"\u30BF\u30C3\u30C1\u3057\u3066\u30D7\u30EA\u30FC\u30BA\uFF01", u"\u304A\u3057\u3066\u307F\u3066\u30D7\u30EA\u30FC\u30BA\uFF01"},
+    // Korean (KR_Korean)
+    {u"START \uBC84\uD2BC \uBA54\uB274", u"[ + ] \uBC84\uD2BC \uBA54\uB274"},
+    {u"\uD130\uCE58\uD558\uC5EC \uC785\uB825\uD574 \uC8FC\uC2ED\uC2DC\uC624", u"\uBC84\uD2BC\uC73C\uB85C \uC785\uB825\uD574 \uC8FC\uC2ED\uC2DC\uC624"},
+    {u"\uC544\uB798 \uD654\uBA74\uC744 \uC774\uC6A9\uD574\uC11C", u"\uC544\uC774\uD15C \uBA54\uB274(+)\uC5D0\uC11C"},
+    {u"\uC2AC\uB77C\uC774\uB4DC \uD328\uB4DC\uB85C", u"\uC2A4\uD2F1\uC744 \uC6C0\uC9C1\uC5EC\uC11C"},
+    {u"\uC774 \uBC84\uD2BC\uC744 \uD130\uCE58\uD558\uBA74", u"\uC774 \uBC84\uD2BC\uC744 \uB20C\uB7EC\uBCF4\uBA74"},
+    {u"\uC544\uB798 \uD654\uBA74\uC758 \u300C\uB2EC\uC090 \uB9F5\u300D", u"\uC9C0\uB3C4 \uBA54\uB274\uC758 \u300C\uB2EC\uC090 \uB9F5\u300D"},
+    {u"\uD50C\uB9AC\uC988 \uD130\uCE58!", u"\uB20C\uB7EC \uC8FC\uC138\uC694!"},
+    {u"\uC544\uB798 \uD654\uBA74\uC744 \uBD10 \uC8FC\uC2DC\uACA0\uC5B4\uC694?", u"+ \uBA54\uB274\uB97C \uC5F4\uC5B4 \uBCF4\uC2DC\uACA0\uC5B4\uC694?"},
 }};
 
 // Trigger-shoulder replacements (default Switch layout: ZL=Boots, ZR=Shield,
 // L=Map Out, R=Map In). Every replacement matches the source length identically.
-inline constexpr std::array<AlbwTextReplacement, 67U> kAlbwTriggerShoulderReplacements{{
+inline constexpr std::array<AlbwTextReplacement, 74U> kAlbwTriggerShoulderReplacements{{
     // English: Sahasrahla's map zoom tip (3DS + / - icons -> Switch R / L).
     {u"by using\n\uE045 and \uE046.", u"by using\nR and L."},
     // English: Milk Bar customer's map zoom line.
@@ -158,6 +167,15 @@ inline constexpr std::array<AlbwTextReplacement, 67U> kAlbwTriggerShoulderReplac
     {u"Premendo \uE005 puoi parare", u"Premi ZR e puoi parare"},
     {u"Imbraccialo con \uE005.", u"Imbraccialo con ZR"},
     {u"Premi \uE002, \uE004 e \uE005 per\n3 secondi", u"Usa X, ZL e ZR\nper 3 secondi"},
+    // Korean (KR_Korean; placed before Japanese so the longer Milk Bar line
+    // matches Korean context before the bare symbol Japanese entry).
+    {u"\uE045\uB85C \uD655\uB300, \uE046\uB85C \uCD95\uC18C", u"R\uB85C \uD655\uB300, L\uB85C \uCD95\uC18C"},
+    {u"\uE045\uE046\uE045\uE046\u2026\u2026 \uC774", u"R\uACFCL\uB85C\u2026\u2026 \uC774"},
+    {u"\uE004\uC744 \uC7A0\uC2DC \uB204\uB974\uBA74", u"ZL \uAE38\uAC8C \uB204\uB974\uBA74"},
+    {u"\uE004\uB85C \uB300\uC2DC\uAC00 \uAC00\uB2A5\uD558\uB2E4", u"ZL\uB85C \uB300\uC2DC \uAC00\uB2A5\uD558\uB2E4"},
+    {u"\uE005\uC744 \uB20C\uB7EC \uC790\uC138\uB97C \uC7A1\uACE0 \uBC29\uC5B4!", u"ZR\uC744 \uB20C\uB7EC \uC790\uC138 \uC7A1\uACE0 \uBC29\uC5B4!"},
+    {u"\uE005\uB85C \uBC29\uC5B4 \uC790\uC138\uB97C", u"ZR\uB85C \uBC29\uC5B4\uC790\uC138\uB97C"},
+    {u"XLR\uC744 \uB3D9\uC2DC\uC5D0 3\uCD08\uAC04 \uB204\uB974\uBA74", u"X,ZL,ZR\uC744 3\uCD08\uAC04 \uB204\uB974\uBA74"},
     // Japanese
     {u"\u3001\uE045\u3067", u"\u3001R\u3067"},
     {u"\u62E1\u5927\uE046\u3067", u"\u62E1\u5927L\u3067"},
@@ -168,7 +186,7 @@ inline constexpr std::array<AlbwTextReplacement, 67U> kAlbwTriggerShoulderReplac
 
 // Classic shoulder replacements when the player rebinds 3DS L/R back to L/R
 // and map zoom to ZR/ZL in Button Mapping.
-inline constexpr std::array<AlbwTextReplacement, 13U> kAlbwClassicShoulderReplacements{{
+inline constexpr std::array<AlbwTextReplacement, 15U> kAlbwClassicShoulderReplacements{{
     {u"by using\n\uE045 and \uE046.", u"by using\nZR & ZL."},
     {u"going all \uE045\uE046\uE045\uE046", u"using ZR or ZL"},
     {u"\uE045 vergr\u00F6\u00DFern und mit \uE046", u"ZR vergr\u00F6\u00DFern & mit ZL"},
@@ -180,6 +198,9 @@ inline constexpr std::array<AlbwTextReplacement, 13U> kAlbwClassicShoulderReplac
     {u"Primero \uE045, luego \uE046, y \uE045, y \uE046", u"Con ZR, luego ZL, y ZR y ZL!"},
     {u"con \uE045 puoi ingrandire\ne con \uE046", u"con ZR puoi ingrandire\ncon ZL"},
     {u"usare \uE045 e \uE046, \uE045 e \uE046", u"usare ZR/ZL, ZR/ZL"},
+    // Korean (KR_Korean; placed before Japanese to match Korean Milk Bar context first)
+    {u"\uC9C0\uB3C4\uB294 \uE045\uB85C \uD655\uB300, \uE046\uB85C \uCD95\uC18C", u"\uC9C0\uB3C4\uB294 ZR \uD655\uB300, ZL \uCD95\uC18C"},
+    {u"\uE045\uE046\uE045\uE046\u2026\u2026 \uC774", u"ZR\uACFCZL\u2026 \uC774"},
     // Japanese
     {u"\u3001\uE045\u3067", u"ZR\u3067"},
     {u"\uE045\uE046\uE045\uE046\u2026\u2026", u"ZR\u3068ZL\u2026"},
@@ -247,9 +268,14 @@ inline constexpr size_t kAlbwTextReplacementMaxUnits = 64U;
 
 namespace detail {
 
-inline constexpr size_t kAlbwTextMaxEntries = 128U;
+inline constexpr size_t kAlbwTextMaxEntries = 256U;
 inline constexpr size_t kAlbwTextBloomWords = 64U; // 4096-bit L1-resident bloom filter
 inline constexpr size_t kAlbwTextBuckets = 512U;
+
+static_assert(kAlbwCommonTextReplacements.size() + kAlbwTriggerShoulderReplacements.size() <= kAlbwTextMaxEntries,
+              "kAlbwTextMaxEntries must fit all common + trigger-shoulder replacements");
+static_assert(kAlbwCommonTextReplacements.size() + kAlbwClassicShoulderReplacements.size() <= kAlbwTextMaxEntries,
+              "kAlbwTextMaxEntries must fit all common + classic-shoulder replacements");
 
 struct AlbwCompiledTextRule {
     uint32_t FirstFour = 0U;

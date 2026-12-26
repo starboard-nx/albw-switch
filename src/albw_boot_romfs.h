@@ -102,7 +102,7 @@ inline constexpr uint64_t kAlbwRomFsMaxShortStreamBytes  = 512ULL * 1024ULL;
 
 // Stage 1 exact core files (together with kAlbwCoreDirPrefixes and Archive/Lyt_*.arc:
 // ~15.07 MiB on EU, fitting 100% inside the 16 MiB constrained Applet Mode cap).
-inline constexpr std::array<std::string_view, 15U> kAlbwCoreRomFsPaths{{
+inline constexpr std::array<std::string_view, 14U> kAlbwCoreRomFsPaths{{
     "World/Shader/ZeldaShader.shbin",
     "Archive/ActorProfile.szs",
     "Archive/ActorCommon.szs",
@@ -110,7 +110,6 @@ inline constexpr std::array<std::string_view, 15U> kAlbwCoreRomFsPaths{{
     "US/RegionBoot.szs",
     "JP/RegionBoot.szs",
     "KR/RegionBoot.szs",
-    "TW/RegionBoot.szs",
     "World/Layout/Field.ctpk",
     "World/Layout/MapTexture/Lyt_FieldLight.bch",
     "World/Layout/MapTexture/Lyt_FieldDark.bch",

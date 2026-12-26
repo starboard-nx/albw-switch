@@ -14,8 +14,8 @@
 //
 // Architecture:
 //   1. Strictly fail-closed ARM32 instruction fingerprinting across all 12
-//      accelerated functions + 7 map actor factory prologues (EU/NA/KR/TW).
-//      Unverified builds (e.g. JP or unknown revisions) stay 100% untouched.
+//      accelerated functions + 7 map actor factory prologues across all 5
+//      regions (EU/NA/JP/KR/TW). Unknown revisions stay 100% untouched.
 //   2. Always-on direct vtable hook on `SarcArchive::convertPathToEntryID`
 //      (2 vtable slots).
 //   3. Zero-per-frame-overhead Scoped `SafeStringBase<char>::vtable[2]`

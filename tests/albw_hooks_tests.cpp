@@ -405,8 +405,8 @@ void TestSignaturesAndRegionDetection() {
                     s.IsTextAddress(b.PauseMenuCalcOrigPc) &&
                     s.IsTextAddress(b.BorderPreloadTriggerCalcOrigPc) &&
                     s.IsTextAddress(b.SkipBtnChangeStatePc) &&
-                    (b.FieldMapCalcOrigPc == 0U || s.IsTextAddress(b.FieldMapCalcOrigPc)),
-                "all callee PCs must lie inside CodeSegmentMap .text");
+                    b.FieldMapCalcOrigPc != 0U && s.IsTextAddress(b.FieldMapCalcOrigPc),
+                "all callee PCs (including FieldMapCalcOrigPc on all 5 regions) must lie inside CodeSegmentMap .text");
         Require(s.IsDataAddress(b.EventMgrStaticPtr) &&
                     s.IsDataAddress(b.StageMgrStaticPtr) &&
                     s.IsDataAddress(b.PlayerMgrStaticPtr) &&
@@ -3743,9 +3743,10 @@ void TestAlbwTitleProfileUiPolish() {
                 p.DialogTransform.ChoiceMaxDrawHeight > 0.0F &&
                 p.UpperDimModalScale >= 0.64F && p.UpperDimModalScale < 0.85F,
             "Lower HUD Rupees-first ordering, 3D scene gate, top/choice dialogue bands, and dim modal scale must be configured");
-    // Subtitle strip must precede AutoModal, require no upper overlay, stay
-    // dialogue-sized (0.62x) with no flashing dark backdrop, and cover full width.
-    Require(p.LowerAutoModeRuleCount >= 3U &&
+    // Subtitle strip rules (512x1024 for EUR/USA/TWN and 1024x1024 for JPN/KOR)
+    // must precede AutoModal, require no upper overlay, stay dialogue-sized
+    // (0.62x) with no flashing dark backdrop, and cover full width.
+    Require(p.LowerAutoModeRuleCount >= 4U &&
                 p.LowerAutoModeRules[0].Action == Sm3dlNativeGame::LowerScreenAutoAction::SubtitleStrip &&
                 p.LowerAutoModeRules[0].RequireUpperOverlay && !p.LowerAutoModeRules[0].RequireNoUpperOverlay &&
                 p.LowerAutoModeRules[0].SubtitleSpec.MaxDrawHeight <= 30.0F &&
@@ -3754,22 +3755,31 @@ void TestAlbwTitleProfileUiPolish() {
                 p.LowerAutoModeRules[0].SubtitleSpec.SrcLeft <= 35.0F &&
                 p.LowerAutoModeRules[0].SubtitleSpec.SrcRight >= 285.0F &&
                 !p.LowerAutoModeRules[0].SubtitleSpec.DrawBackdropBar,
-            "The title prompt rule lifts single-line prompt glyphs across EN/DE/FR/ES/IT/JA under the title logo");
+            "The title prompt rule lifts single-line prompt glyphs across EN/DE/FR/ES/IT/JA/KO under the title logo");
     Require(p.LowerAutoModeRules[1].Action == Sm3dlNativeGame::LowerScreenAutoAction::SubtitleStrip &&
-                p.LowerAutoModeRules[2].Action == Sm3dlNativeGame::LowerScreenAutoAction::AutoModal &&
+                p.LowerAutoModeRules[2].Action == Sm3dlNativeGame::LowerScreenAutoAction::SubtitleStrip &&
+                p.LowerAutoModeRules[3].Action == Sm3dlNativeGame::LowerScreenAutoAction::AutoModal &&
                 p.LowerAutoModeRules[1].RequireNoUpperOverlay && !p.LowerAutoModeRules[1].RequireUpperOverlay &&
-                p.LowerAutoModeRules[1].EnterStreak > p.LowerAutoModeRules[2].EnterStreak &&
-                p.LowerAutoModeRules[1].HoldsOffAutoModal && !p.LowerAutoModeRules[0].HoldsOffAutoModal,
-            "SubtitleStrip rule must precede AutoModal, require no upper overlay, and not preempt File Select");
-    const auto& sub = p.LowerAutoModeRules[1].SubtitleSpec;
-    Require(!sub.DrawBackdropBar && ApproxEqual(sub.Scale, 0.62F) &&
-                sub.SrcLeft <= 2.0F && sub.SrcRight >= 318.0F &&
-                sub.MaxDrawHeight >= sub.SrcBottom - sub.SrcTop && sub.OutlinePixels > 0.0F &&
-                sub.AlignBottomToContent && sub.RequiredTextureWidth == 512U && sub.RequiredTextureHeight == 1024U &&
-                p.LowerAutoModeRules[1].RequiredTextureWidth == 512U &&
-                p.LowerAutoModeRules[1].RequiredTextureHeight == 1024U &&
-                sub.TargetBottomY >= 234.0F && sub.TargetBottomY <= 238.0F,
-            "Subtitle strip must be backdrop-free, content-bottom-aligned, font-sheet-filtered on both probe and lift, and slightly lower");
+                p.LowerAutoModeRules[2].RequireNoUpperOverlay && !p.LowerAutoModeRules[2].RequireUpperOverlay &&
+                p.LowerAutoModeRules[1].EnterStreak > p.LowerAutoModeRules[3].EnterStreak &&
+                p.LowerAutoModeRules[2].EnterStreak > p.LowerAutoModeRules[3].EnterStreak &&
+                p.LowerAutoModeRules[1].HoldsOffAutoModal && p.LowerAutoModeRules[2].HoldsOffAutoModal &&
+                !p.LowerAutoModeRules[0].HoldsOffAutoModal,
+            "Both 512x1024 and 1024x1024 SubtitleStrip rules must precede AutoModal, require no upper overlay, and not preempt File Select");
+    for (size_t subIdx = 1U; subIdx <= 2U; ++subIdx) {
+        const uint16_t expectedTexW = (subIdx == 1U) ? 512U : 1024U;
+        const auto& rule = p.LowerAutoModeRules[subIdx];
+        const auto& sub = rule.SubtitleSpec;
+        Require(!sub.DrawBackdropBar && ApproxEqual(sub.Scale, 0.62F) &&
+                    sub.SrcLeft <= 2.0F && sub.SrcRight >= 318.0F &&
+                    sub.MaxDrawHeight >= sub.SrcBottom - sub.SrcTop && sub.OutlinePixels > 0.0F &&
+                    sub.AlignBottomToContent &&
+                    sub.RequiredTextureWidth == expectedTexW && sub.RequiredTextureHeight == 1024U &&
+                    rule.RequiredTextureWidth == expectedTexW &&
+                    rule.RequiredTextureHeight == 1024U &&
+                    sub.TargetBottomY >= 234.0F && sub.TargetBottomY <= 238.0F,
+                "Cinema subtitle strip must support both 512x1024 (EU/NA/TW) and 1024x1024 (JP/KR) font sheets on probe and lift");
+    }
 }
 
 // --- Native menu / minimap -------------------------------------------------
@@ -7312,12 +7322,56 @@ int main() {
                     usEsOut.find(u"usando el ZR.") != std::u16string::npos,
                 "US_Spanish prompt replacements applied");
 
-        auto jp = makeMsgBuf(u"\u30B9\u30E9\u30A4\u30C9\u30D1\u30C3\u30C9\u3067 \u30BF\u30C3\u30C1\u3057\u3066\u30D7\u30EA\u30FC\u30BA\uFF01");
+        auto jp = makeMsgBuf(u"\u30B9\u30E9\u30A4\u30C9\u30D1\u30C3\u30C9\u3067 \u30BF\u30C3\u30C1\u3057\u3066\u30D7\u30EA\u30FC\u30BA\uFF01 \uE045\uE046\uE045\uE046\u2026\u2026\u3068\u306A");
         Require(AlbwPatchMessageText(jp), "JP_Japanese prompts patched");
         const auto jpOut = readMsgBody(jp);
         Require(jpOut.find(u"\u5DE6\u306E\u30B9\u30C6\u30A3\u30C3\u30AF\u3067") != std::u16string::npos &&
-                    jpOut.find(u"\u304A\u3057\u3066\u307F\u3066\u30D7\u30EA\u30FC\u30BA\uFF01") != std::u16string::npos,
-                "JP_Japanese prompt replacements applied");
+                    jpOut.find(u"\u304A\u3057\u3066\u307F\u3066\u30D7\u30EA\u30FC\u30BA\uFF01") != std::u16string::npos &&
+                    jpOut.find(u"R\u3068L\u3067\u2026\u2026\u3068\u306A") != std::u16string::npos,
+                "JP_Japanese prompt replacements applied without Korean collision");
+
+        auto kr = makeMsgBuf(
+            u"START \uBC84\uD2BC \uBA54\uB274 "
+            u"\uD130\uCE58\uD558\uC5EC \uC785\uB825\uD574 \uC8FC\uC2ED\uC2DC\uC624 "
+            u"\uC544\uB798 \uD654\uBA74\uC744 \uC774\uC6A9\uD574\uC11C "
+            u"\uC2AC\uB77C\uC774\uB4DC \uD328\uB4DC\uB85C "
+            u"\uC774 \uBC84\uD2BC\uC744 \uD130\uCE58\uD558\uBA74 "
+            u"\uC544\uB798 \uD654\uBA74\uC758 \u300C\uB2EC\uC090 \uB9F5\u300D \uD50C\uB9AC\uC988 \uD130\uCE58! "
+            u"\uC544\uB798 \uD654\uBA74\uC744 \uBD10 \uC8FC\uC2DC\uACA0\uC5B4\uC694? "
+            u"\uC9C0\uB3C4\uB294 \uE045\uB85C \uD655\uB300, \uE046\uB85C \uCD95\uC18C "
+            u"\uE045\uE046\uE045\uE046\u2026\u2026 \uC774\uB807\uAC8C "
+            u"\uE004\uC744 \uC7A0\uC2DC \uB204\uB974\uBA74 \uE004\uB85C \uB300\uC2DC\uAC00 \uAC00\uB2A5\uD558\uB2E4 "
+            u"\uE005\uC744 \uB20C\uB7EC \uC790\uC138\uB97C \uC7A1\uACE0 \uBC29\uC5B4! \uE005\uB85C \uBC29\uC5B4 \uC790\uC138\uB97C "
+            u"XLR\uC744 \uB3D9\uC2DC\uC5D0 3\uCD08\uAC04 \uB204\uB974\uBA74");
+        const auto krOrig = kr;
+        Require(AlbwPatchMessageText(kr), "KR_Korean trigger-shoulder prompts patched");
+        const auto krOut = readMsgBody(kr);
+        Require(krOut.find(u"[ + ] \uBC84\uD2BC \uBA54\uB274") != std::u16string::npos &&
+                    krOut.find(u"\uBC84\uD2BC\uC73C\uB85C \uC785\uB825\uD574 \uC8FC\uC2ED\uC2DC\uC624") != std::u16string::npos &&
+                    krOut.find(u"\uC544\uC774\uD15C \uBA54\uB274(+)\uC5D0\uC11C") != std::u16string::npos &&
+                    krOut.find(u"\uC2A4\uD2F1\uC744 \uC6C0\uC9C1\uC5EC\uC11C") != std::u16string::npos &&
+                    krOut.find(u"\uC774 \uBC84\uD2BC\uC744 \uB20C\uB7EC\uBCF4\uBA74") != std::u16string::npos &&
+                    krOut.find(u"\uC9C0\uB3C4 \uBA54\uB274\uC758 \u300C\uB2EC\uC090 \uB9F5\u300D") != std::u16string::npos &&
+                    krOut.find(u"\uB20C\uB7EC \uC8FC\uC138\uC694!") != std::u16string::npos &&
+                    krOut.find(u"+ \uBA54\uB274\uB97C \uC5F4\uC5B4 \uBCF4\uC2DC\uACA0\uC5B4\uC694?") != std::u16string::npos &&
+                    krOut.find(u"R\uB85C \uD655\uB300, L\uB85C \uCD95\uC18C") != std::u16string::npos &&
+                    krOut.find(u"R\uACFCL\uB85C\u2026\u2026 \uC774\uB807\uAC8C") != std::u16string::npos &&
+                    krOut.find(u"ZL \uAE38\uAC8C \uB204\uB974\uBA74") != std::u16string::npos &&
+                    krOut.find(u"ZL\uB85C \uB300\uC2DC \uAC00\uB2A5\uD558\uB2E4") != std::u16string::npos &&
+                    krOut.find(u"ZR\uC744 \uB20C\uB7EC \uC790\uC138 \uC7A1\uACE0 \uBC29\uC5B4!") != std::u16string::npos &&
+                    krOut.find(u"ZR\uB85C \uBC29\uC5B4\uC790\uC138\uB97C") != std::u16string::npos &&
+                    krOut.find(u"X,ZL,ZR\uC744 3\uCD08\uAC04 \uB204\uB974\uBA74") != std::u16string::npos,
+                "All KR_Korean common & trigger-shoulder prompt replacements applied cleanly");
+
+        AlbwTriggersAsShouldersTextFlag().store(false, std::memory_order_relaxed);
+        auto krClassic = krOrig;
+        Require(AlbwPatchMessageText(krClassic), "KR_Korean classic-shoulder prompts patched");
+        const auto krClassicOut = readMsgBody(krClassic);
+        Require(krClassicOut.find(u"\uC9C0\uB3C4\uB294 ZR \uD655\uB300, ZL \uCD95\uC18C") != std::u16string::npos &&
+                    krClassicOut.find(u"ZR\uACFCZL\u2026 \uC774\uB807\uAC8C") != std::u16string::npos &&
+                    krClassicOut.find(u"\uE004\uC744 \uC7A0\uC2DC \uB204\uB974\uBA74") != std::u16string::npos,
+                "KR_Korean classic-shoulder mode maps zoom to ZR/ZL and leaves L/R boots untouched");
+        AlbwTriggersAsShouldersTextFlag().store(true, std::memory_order_relaxed);
     }
 
     // Diagnostic stage/mode marker callbacks are wired on the cheats provider.
@@ -10741,7 +10795,7 @@ int main() {
             }
         };
 
-        // 1) Multi-region signature verification (EU/NA/KR/TW pass; JP & corrupted fail closed).
+        // 1) Multi-region signature verification (all 5 regions EU/NA/JP/KR/TW pass; corrupted fails closed).
         for (const AlbwBuildInfo& b : kAlbwKnownBuilds) {
             FakeMemory mem{};
             for (const auto& sw : b.Words) {
@@ -10753,19 +10807,13 @@ int main() {
             hooks.Update(mem, cfg);
             const auto st = hooks.GetStats();
             const auto ss = hooks.GetSafeStringAccelStats();
-            if (b.Region == AlbwBuildRegion::Japan) {
-                Require(st.SignatureMatches && !st.SafeStringAccelVerified && !st.SafeStringAccelPatched &&
-                            ss.ScopeHooksPatched == 0U,
-                        "Japan v0 fails closed on SafeString acceleration with zero patches");
-            } else {
-                Require(st.SignatureMatches && st.SafeStringAccelVerified && st.SafeStringAccelPatched &&
-                            ss.SarcSlotAPatched && ss.SarcSlotBPatched && ss.ScopeHooksPatched == 12U,
-                        "EU/NA/KR/TW verify all SafeString fingerprints and patch 2 SARC + 12 scope hooks");
-                uint32_t slotWord = 0U;
-                Require(mem.Read32(b.SafeStringBaseAssureSlot, &slotWord) &&
-                            slotWord == b.SafeStringBaseAssurePc,
-                        "SafeStringBase<char>::vtable[2] remains unpatched outside map-load scopes");
-            }
+            Require(st.SignatureMatches && st.SafeStringAccelVerified && st.SafeStringAccelPatched &&
+                        ss.SarcSlotAPatched && ss.SarcSlotBPatched && ss.ScopeHooksPatched == 12U,
+                    "All 5 regions (EU/NA/JP/KR/TW) verify all SafeString fingerprints and patch 2 SARC + 12 scope hooks");
+            uint32_t slotWord = 0U;
+            Require(mem.Read32(b.SafeStringBaseAssureSlot, &slotWord) &&
+                        slotWord == b.SafeStringBaseAssurePc,
+                    "SafeStringBase<char>::vtable[2] remains unpatched outside map-load scopes");
         }
 
         // Corrupted instruction word fails closed with zero SARC/scope patches.
@@ -11475,8 +11523,23 @@ int main() {
             const auto st = hooks.GetStats();
             const auto ss = hooks.GetSafeStringAccelStats();
             Require(st.SignatureMatches && st.SafeStringAccelVerified &&
-                        ss.SarcSlotAPatched && ss.SarcSlotBPatched && ss.ScopeHooksPatched >= 5U,
-                    "Real ALBW code.bin passes full SafeString fingerprint verification and vtable patching");
+                        ss.SarcSlotAPatched && ss.SarcSlotBPatched && ss.ScopeHooksPatched >= 5U &&
+                        st.FieldMapCalcHookPatched,
+                    "Real ALBW code.bin passes full SafeString fingerprint verification, vtable patching, and FieldMap::calc hook");
+            // Savestate load simulation: FieldMap::vtable[3] is already patched to kFieldMapCalcHookPc
+            // inside the loaded RAM snapshot. NoteStateRestored() + Update() must recover origPc from
+            // kAlbwKnownBuilds.FieldMapCalcOrigPc without crashing or leaving the hook uninitialized.
+            hooks.NoteStateRestored();
+            hooks.Update(flat, cfg);
+            const auto stAfterRestore = hooks.GetStats();
+            Require(stAfterRestore.SignatureMatches && stAfterRestore.FieldMapCalcHookPatched &&
+                        stAfterRestore.SafeStringAccelVerified,
+                    "Real ALBW code.bin recovers FieldMap::calc and SafeString hooks cleanly after savestate restore");
+            std::printf("ALBW_REAL_CODE_BIN_TEST region=%s fieldmap=%d safestring=%d scope_hooks=%u\n",
+                        AlbwBuildRegionName(stAfterRestore.Region),
+                        stAfterRestore.FieldMapCalcHookPatched ? 1 : 0,
+                        stAfterRestore.SafeStringAccelVerified ? 1 : 0,
+                        ss.ScopeHooksPatched);
         }
     }
 

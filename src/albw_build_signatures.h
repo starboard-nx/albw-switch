@@ -111,7 +111,7 @@ struct AlbwBuildInfo {
     uint32_t ActionTableAddr = 0U;
 
     // sead::SafeString / SarcArchive / Map submesh-scanner native acceleration
-    // (verified across EU/NA/KR/TW; 0 on unverified builds so they fail closed).
+    // (verified across all 5 regions: EU/NA/JP/KR/TW; 0 on unverified builds so they fail closed).
     uint32_t SafeStringBaseVtable = 0U;
     uint32_t SafeStringBaseAssureSlot = 0U;
     uint32_t SafeStringBaseAssurePc = 0U;
@@ -375,8 +375,31 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x006F16E0U, // CullMgr vtable
         0x0044C814U, // FieldMap::calc (vtable[3])
         0x007131B0U, // PlayerAction descriptor table (178 entries, .data)
-        0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
-        {}, 0U, 0U, {}, {},
+        0x006F79FCU, // sead::SafeStringBase<char> vtable
+        0x006F7A04U, // sead::SafeStringBase<char>::vtable[2] (assureTerminationImpl)
+        0x006936F8U, // SafeStringBase<char>::assureTerminationImpl (bx lr)
+        0x00693BDCU, // BufferedSafeStringBase<char>::assureTerminationImpl
+        0x00693574U, // SafeStringBase<char>::rfindIndex
+        0x006936FCU, // SafeStringBase<char>::include
+        0x006939E4U, // SafeStringBase<char>::findIndex
+        0x00693890U, // SafeStringBase<char>::isEqual
+        0x00693918U, // SafeStringBase<char>::comparen
+        0x006D896CU, // SarcArchive::convertPathToEntryID vtable slot A
+        0x006F87B0U, // SarcArchive::convertPathToEntryID vtable slot B
+        0x00494D14U, // SarcArchive::convertPathToEntryID
+        0x004D3090U, // slit_on/slit_off submesh visibility scanner
+        0x0013432CU, // before/after submesh visibility scanner
+        0x0070E890U, // static SafeString("before")
+        0x0070E898U, // static SafeString("after")
+        0x001B9D44U, // area-name table substring scanner
+        0x0070E4B0U, // area-name table header (count, basePtr)
+        0x004D38B8U, // MapField inlined SafeString::include blx r1
+        0x004D454CU, // MapFixed::onCreate
+        {{0x006D5DE0U, 0x006D5E98U, 0x006DDD0CU, 0x006EE114U}},
+        0x006E17E8U, // rfindIndex virtual caller vtable slot
+        0x0030DFE0U, // rfindIndex virtual caller
+        {{0x007689D4U, 0x00768D3CU, 0x0076876CU, 0x007696DCU, 0x0076A56CU, 0x00769944U, 0x00769E14U}},
+        {{0x0060C480U, 0x0060C4ACU, 0x006046FCU, 0x0060871CU, 0x00608748U, 0x006068B8U, 0x00606918U}},
     },
     // Korea v0 (CTR-P-BZLK, 0004000000115800)
     {
@@ -437,7 +460,7 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x004EC9CCU, // SoundMgr::exitItemMenu
         0x0070B928U, // g_CullMgr
         0x006EF67CU, // CullMgr vtable
-        0x00000000U, // FieldMap::calc (resolved dynamically from FieldMapVtable+0x0C)
+        0x0044B4FCU, // FieldMap::calc (vtable[3])
         0x007111A8U, // PlayerAction descriptor table (178 entries, .data)
         0x006F5988U, // sead::SafeStringBase<char> vtable
         0x006F5990U, // sead::SafeStringBase<char>::vtable[2] (assureTerminationImpl)
@@ -524,7 +547,7 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x004EC7F4U, // SoundMgr::exitItemMenu
         0x0070B928U, // g_CullMgr
         0x006EF67CU, // CullMgr vtable
-        0x00000000U, // FieldMap::calc (resolved dynamically from FieldMapVtable+0x0C)
+        0x0044B390U, // FieldMap::calc (vtable[3])
         0x007111A8U, // PlayerAction descriptor table (178 entries, .data)
         0x006F5988U, // sead::SafeStringBase<char> vtable
         0x006F5990U, // sead::SafeStringBase<char>::vtable[2] (assureTerminationImpl)

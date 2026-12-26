@@ -688,43 +688,50 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // unobstructed with no flashing backdrop box, lifts dialogue-sized caption
     // glyphs (0.62x) across the full lower width (x=2..318), and requires no
     // wide upper overlay (blocking title/File Select transition false-positives).
+    // Sibling rules cover both regional .bffnt font-sheet sizes:
+    //   - 512x1024 on EUR / USA / TWN
+    //   - 1024x1024 on JPN / KOR
     {
-        CtrTitleProfile::LowerScreenAutoModeRule sub{};
-        sub.Action = LowerScreenAutoAction::SubtitleStrip;
-        sub.MinTexturedDraws = 2U;
-        sub.MaxTexturedDraws = 16U;
-        sub.RequireNoLowerHudMatch = true;
-        sub.RequireNoUpperOverlay = true;
-        sub.ProbeLeft = 2.0F; sub.ProbeTop = 48.0F;
-        sub.ProbeRight = 318.0F; sub.ProbeBottom = 192.0F;
-        sub.MaxProbeDrawWidth = 316.0F; sub.MaxProbeDrawHeight = 144.0F;
-        sub.RequiredTextureWidth = 512U;
-        sub.RequiredTextureHeight = 1024U;
-        sub.SubtitleSpec.SrcLeft = 2.0F;
-        sub.SubtitleSpec.SrcTop = 48.0F;
-        sub.SubtitleSpec.SrcRight = 318.0F;
-        sub.SubtitleSpec.SrcBottom = 188.0F;
-        sub.SubtitleSpec.MaxDrawWidth = 316.0F;
-        // One glyph batch can run over two or three lines of the caption.
-        sub.SubtitleSpec.MaxDrawHeight = 144.0F;
-        sub.SubtitleSpec.OutlinePixels = 1.5F;
-        sub.SubtitleSpec.TargetCenterX = 200.0F;
-        sub.SubtitleSpec.TargetBottomY = 235.5F;
-        sub.SubtitleSpec.Scale = 0.62F;
-        sub.SubtitleSpec.AlignBottomToContent = true;
-        sub.SubtitleSpec.RequiredTextureWidth = 512U;
-        sub.SubtitleSpec.RequiredTextureHeight = 1024U;
-        sub.SubtitleSpec.DrawBackdropBar = false;
-        sub.SubtitleSpec.BackdropAlpha = 0.0F;
-        sub.SubtitleSpec.BackdropHeightFrac = 0.0F;
-        sub.SubtitleSpec.Backdrop2dOnly = false;
-        sub.SubtitleSpec.BackdropSkipWhenUpperOverlay = true;
-        sub.EnterStreak = 18U;
-        sub.ExitStreak = 24U;
-        // Between two captions of the story the lower screen can fit the
-        // modal rule below for a few frames: it stays out.
-        sub.HoldsOffAutoModal = true;
-        p.AddLowerAutoModeRule(sub);
+        auto makeCinemaSubtitleRule = [](uint16_t texW, uint16_t texH) noexcept {
+            CtrTitleProfile::LowerScreenAutoModeRule sub{};
+            sub.Action = LowerScreenAutoAction::SubtitleStrip;
+            sub.MinTexturedDraws = 2U;
+            sub.MaxTexturedDraws = 16U;
+            sub.RequireNoLowerHudMatch = true;
+            sub.RequireNoUpperOverlay = true;
+            sub.ProbeLeft = 2.0F; sub.ProbeTop = 48.0F;
+            sub.ProbeRight = 318.0F; sub.ProbeBottom = 192.0F;
+            sub.MaxProbeDrawWidth = 316.0F; sub.MaxProbeDrawHeight = 144.0F;
+            sub.RequiredTextureWidth = texW;
+            sub.RequiredTextureHeight = texH;
+            sub.SubtitleSpec.SrcLeft = 2.0F;
+            sub.SubtitleSpec.SrcTop = 48.0F;
+            sub.SubtitleSpec.SrcRight = 318.0F;
+            sub.SubtitleSpec.SrcBottom = 188.0F;
+            sub.SubtitleSpec.MaxDrawWidth = 316.0F;
+            // One glyph batch can run over two or three lines of the caption.
+            sub.SubtitleSpec.MaxDrawHeight = 144.0F;
+            sub.SubtitleSpec.OutlinePixels = 1.5F;
+            sub.SubtitleSpec.TargetCenterX = 200.0F;
+            sub.SubtitleSpec.TargetBottomY = 235.5F;
+            sub.SubtitleSpec.Scale = 0.62F;
+            sub.SubtitleSpec.AlignBottomToContent = true;
+            sub.SubtitleSpec.RequiredTextureWidth = texW;
+            sub.SubtitleSpec.RequiredTextureHeight = texH;
+            sub.SubtitleSpec.DrawBackdropBar = false;
+            sub.SubtitleSpec.BackdropAlpha = 0.0F;
+            sub.SubtitleSpec.BackdropHeightFrac = 0.0F;
+            sub.SubtitleSpec.Backdrop2dOnly = false;
+            sub.SubtitleSpec.BackdropSkipWhenUpperOverlay = true;
+            sub.EnterStreak = 18U;
+            sub.ExitStreak = 24U;
+            // Between two captions of the story the lower screen can fit the
+            // modal rule below for a few frames: it stays out.
+            sub.HoldsOffAutoModal = true;
+            return sub;
+        };
+        p.AddLowerAutoModeRule(makeCinemaSubtitleRule(512U, 1024U));
+        p.AddLowerAutoModeRule(makeCinemaSubtitleRule(1024U, 1024U));
     }
 
     // Automatic interactive modal for non-gameplay full lower-screen UIs where
