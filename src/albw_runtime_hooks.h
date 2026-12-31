@@ -88,6 +88,74 @@ static_assert(std::is_trivially_copyable_v<AlbwStageNameSnapshot>,
 static_assert(std::is_default_constructible_v<AlbwStageNameSnapshot>,
               "AlbwStageNameSnapshot must be default-constructible for DoubleBufferedSnapshotChannel");
 
+// Debounces transient 1-2 frame stage-name flaps (e.g. FieldLight_A0 <->
+// TitleOrFileSelect during actor teardown/recreation on every room load) so
+// CurrentStageName() only commits a new stage after it persists for
+// kAlbwStageNameDebounceFrames consecutive frames.
+inline constexpr uint32_t kAlbwStageNameDebounceFrames = 3U;
+
+struct AlbwStageNameDebouncer {
+    std::array<char, 48> Committed{};
+    std::array<char, 48> Pending{};
+    uint32_t PendingFrames = 0U;
+    bool HasCommitted = false;
+
+    void Reset() noexcept {
+        Committed.fill('\0');
+        Pending.fill('\0');
+        PendingFrames = 0U;
+        HasCommitted = false;
+    }
+
+    [[nodiscard]] bool Observe(const std::array<char, 48>& raw) noexcept {
+        if (raw[0] == '\0') {
+            Pending.fill('\0');
+            PendingFrames = 0U;
+            return false;
+        }
+        if (!HasCommitted) {
+            Committed = raw;
+            Committed.back() = '\0';
+            Pending.fill('\0');
+            PendingFrames = 0U;
+            HasCommitted = true;
+            return true;
+        }
+        if (std::strncmp(Committed.data(), raw.data(), Committed.size()) == 0) {
+            Pending.fill('\0');
+            PendingFrames = 0U;
+            return false;
+        }
+        if (std::strncmp(Pending.data(), raw.data(), Pending.size()) == 0) {
+            ++PendingFrames;
+        } else {
+            Pending = raw;
+            Pending.back() = '\0';
+            PendingFrames = 1U;
+        }
+        if (PendingFrames >= kAlbwStageNameDebounceFrames) {
+            Committed = Pending;
+            Committed.back() = '\0';
+            Pending.fill('\0');
+            PendingFrames = 0U;
+            return true;
+        }
+        return false;
+    }
+
+    [[nodiscard]] bool Observe(std::string_view raw) noexcept {
+        std::array<char, 48> buf{};
+        const size_t n = std::min(raw.size(), buf.size() - 1U);
+        if (n > 0U) {
+            std::memcpy(buf.data(), raw.data(), n);
+        }
+        buf[n] = '\0';
+        return Observe(buf);
+    }
+
+    [[nodiscard]] const char* CommittedName() const noexcept { return Committed.data(); }
+};
+
 class AlbwRuntimeHooks {
   public:
     using TriggerRumbleFn = void (*)(StarboardCtr::HdRumblePreset, float, float);
@@ -756,6 +824,7 @@ class AlbwRuntimeHooks {
         mGuestSnapshot = {};
         mPendingGuestAction = {};
         mActiveSlotRequest = {};
+        mStageNameDebouncer.Reset();
         detail::MenuTransport().NoteGuestStateRestored();
         mBuildLatch.Reset();
         mStats.SignatureChecked = false;
@@ -8106,9 +8175,10 @@ private:
             std::snprintf(stage.Name.data(), stage.Name.size(), "Gameplay");
         }
         stage.Name.back() = '\0';
-        if (std::strncmp(mLastPublishedStageName.data(), stage.Name.data(), stage.Name.size()) != 0) {
-            mLastPublishedStageName = stage.Name;
-            (void)mStageNameChannel.Publish(stage);
+        if (mStageNameDebouncer.Observe(stage.Name)) {
+            AlbwStageNameSnapshot committed{};
+            committed.Name = mStageNameDebouncer.Committed;
+            (void)mStageNameChannel.Publish(committed);
         }
         uint8_t mode = 2U;
         if (!snapshot.PlayerValid || snapshot.World == 8 || snapshot.World == 38) {
@@ -8136,7 +8206,7 @@ private:
     AlbwMenuActionRequest mPendingGuestAction{};
     AlbwSlotRequest mActiveSlotRequest{};
     mutable StarboardCtr::DoubleBufferedSnapshotChannel<AlbwStageNameSnapshot> mStageNameChannel{};
-    mutable std::array<char, 48> mLastPublishedStageName{};
+    mutable AlbwStageNameDebouncer mStageNameDebouncer{};
     mutable std::atomic<uint8_t> mPublishedMode{0U};
     mutable std::atomic<float> mPublishedScreenFadeAlpha{0.0F};
     AlbwSafeStringAccelerator mSafeStringAccel{};

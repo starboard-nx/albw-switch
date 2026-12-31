@@ -14755,6 +14755,79 @@ int main() {
         }
     }
 
+    // Stage-name flapping debounce (Wave A): FieldLight_A0 <-> TitleOrFileSelect
+    // 1-2 frame flaps at load boundaries must NOT falsely fire StageChanged or
+    // trigger spurious prewarm/DRS holds; genuine stage changes commit on the
+    // 3rd consecutive matching frame.
+    {
+        static_assert(kAlbwStageNameDebounceFrames == 3U);
+        AlbwStageNameDebouncer debouncer{};
+        // Empty initial observation is ignored; first non-empty commits immediately.
+        Require(!debouncer.Observe(""), "Empty initial stage does not commit");
+        Require(debouncer.Observe("TitleOrFileSelect") &&
+                    std::string_view(debouncer.CommittedName()) == "TitleOrFileSelect",
+                "First non-empty stage commits immediately on cold boot");
+
+        // 1-frame FieldLight_A0 flap -> back to TitleOrFileSelect: zero stage change.
+        Require(!debouncer.Observe("FieldLight_A0") &&
+                    std::string_view(debouncer.CommittedName()) == "TitleOrFileSelect",
+                "1-frame FieldLight_A0 flap does not commit");
+        Require(!debouncer.Observe("TitleOrFileSelect") &&
+                    std::string_view(debouncer.CommittedName()) == "TitleOrFileSelect",
+                "Returning to committed stage resets pending flap counter");
+
+        // Alternating 1-frame flaps between FieldLight_A0 and TitleOrFileSelect: never commits.
+        for (int i = 0; i < 10; ++i) {
+            Require(!debouncer.Observe("FieldLight_A0"), "Alternating FieldLight_A0 flap ignored");
+            Require(!debouncer.Observe("TitleOrFileSelect"), "Returning to TitleOrFileSelect holds");
+        }
+        Require(std::string_view(debouncer.CommittedName()) == "TitleOrFileSelect",
+                "Committed stage remains TitleOrFileSelect across alternating flaps");
+
+        // 2-frame flap -> back to committed stage: still ignored.
+        Require(!debouncer.Observe("FieldLight_A0"), "2-frame flap frame 1 ignored");
+        Require(!debouncer.Observe("FieldLight_A0"), "2-frame flap frame 2 ignored");
+        Require(!debouncer.Observe("TitleOrFileSelect"), "Return on frame 3 cancels 2-frame flap");
+        Require(std::string_view(debouncer.CommittedName()) == "TitleOrFileSelect",
+                "2-frame flap does not alter committed stage");
+
+        // Real transition into FieldLight_A19 (3 consecutive frames) commits on frame 3.
+        Require(!debouncer.Observe("FieldLight_A19"), "Real transition frame 1 pending");
+        Require(!debouncer.Observe("FieldLight_A19"), "Real transition frame 2 pending");
+        Require(debouncer.Observe("FieldLight_A19") &&
+                    std::string_view(debouncer.CommittedName()) == "FieldLight_A19",
+                "Real transition commits cleanly on frame 3");
+
+        // Load boundary with transient 1f TitleOrFileSelect + 1f FieldLight_A0 before
+        // settling into DungeonW3_A1 skips both transient names and fires once.
+        Require(!debouncer.Observe("TitleOrFileSelect"), "Load-boundary TitleOrFileSelect 1f ignored");
+        Require(!debouncer.Observe("FieldLight_A0"), "Load-boundary FieldLight_A0 1f ignored");
+        Require(!debouncer.Observe("DungeonW3_A1"), "Target dungeon frame 1 pending");
+        Require(!debouncer.Observe("DungeonW3_A1"), "Target dungeon frame 2 pending");
+        Require(debouncer.Observe("DungeonW3_A1") &&
+                    std::string_view(debouncer.CommittedName()) == "DungeonW3_A1",
+                "Target dungeon commits once after skipping transient load flaps");
+
+        // Seamless overworld crossing FieldLight_A19 -> FieldLight_A20 commits on frame 3.
+        Require(!debouncer.Observe("FieldLight_A20") && !debouncer.Observe("FieldLight_A20") &&
+                    debouncer.Observe("FieldLight_A20") &&
+                    std::string_view(debouncer.CommittedName()) == "FieldLight_A20",
+                "Overworld tile transition commits on 3rd consecutive frame");
+
+        // Empty observations after commit never overwrite the committed stage.
+        for (int i = 0; i < 4; ++i) {
+            Require(!debouncer.Observe(""), "Empty post-commit stage does not commit");
+        }
+        Require(std::string_view(debouncer.CommittedName()) == "FieldLight_A20",
+                "Committed stage preserved across repeated empty observations");
+
+        // Reset() (used by NoteStateRestored on savestate load) allows immediate commit.
+        debouncer.Reset();
+        Require(debouncer.Observe("FieldDark_A7") &&
+                    std::string_view(debouncer.CommittedName()) == "FieldDark_A7",
+                "Reset allows immediate first commit after savestate restore");
+    }
+
     detail::ShutdownMenuAssetWarmWorker();
     if (gFailures == 0) {
         std::printf("albw_hooks_tests: all passed\n");
