@@ -8465,6 +8465,42 @@ int main() {
             }
         }
         Require(cacheMatch, "Warm LOD cache preserves exact paths, VirtualSize, and StaticData");
+#if defined(STARBOARD_CTR_HAS_VIRTUAL_ROMFS_PREFETCH_NEIGHBORS)
+        {
+            bool prefMatch = (warmFiles.size() == virtualFiles.size());
+            for (size_t i = 0U; prefMatch && i < warmFiles.size(); ++i) {
+                if (warmFiles[i].PrefetchNeighborPaths != virtualFiles[i].PrefetchNeighborPaths) {
+                    prefMatch = false;
+                }
+            }
+            Require(prefMatch, "Warm LOD cache preserves exact PrefetchNeighborPaths");
+            Require(area1Szs != nullptr && area1Szs->PrefetchNeighborPaths.size() >= 3U,
+                    "Lazy FieldLight1.szs carries spatial PrefetchNeighborPaths");
+            if (area1Szs != nullptr) {
+                const auto& nbs = area1Szs->PrefetchNeighborPaths;
+                const auto hasNb = [&](std::string_view p) {
+                    return std::find(nbs.begin(), nbs.end(), p) != nbs.end();
+                };
+                Require(hasNb("/Archive/FieldLight2.szs") &&
+                            hasNb("/Archive/FieldLight6.szs") &&
+                            hasNb("/Archive/FieldLight10.szs") &&
+                            !hasNb("/Archive/FieldLight1.szs") &&
+                            !hasNb("/Archive/FieldLight20.szs"),
+                        "FieldLight1.szs prefetches cardinal+diagonal 1-hop neighbours and excludes self and 2-hop");
+                const auto posDiag = std::find(nbs.begin(), nbs.end(), "/Archive/FieldLight10.szs");
+                const auto posCardA = std::find(nbs.begin(), nbs.end(), "/Archive/FieldLight2.szs");
+                const auto posCardB = std::find(nbs.begin(), nbs.end(), "/Archive/FieldLight6.szs");
+                Require(posCardA < posDiag && posCardB < posDiag,
+                        "Cardinal 1-hop neighbours precede diagonal corners in PrefetchNeighborPaths");
+            }
+            if (dark24Szs != nullptr) {
+                const auto& dnbs = dark24Szs->PrefetchNeighborPaths;
+                Require(std::find(dnbs.begin(), dnbs.end(), "/Archive/FieldDark23.szs") != dnbs.end() &&
+                            std::find(dnbs.begin(), dnbs.end(), "/Archive/FieldDark39.szs") == dnbs.end(),
+                        "FieldDark24.szs prefetches real FieldDark23.szs and skips Octoball Derby FieldDark39");
+            }
+        }
+#endif
         const auto* warmArea1Szs = findVfile(warmFiles, "/Archive/FieldLight1.szs");
         std::vector<uint8_t> warmArea1Bytes;
         Require(warmArea1Szs != nullptr && warmArea1Szs->LazyGenerator &&
@@ -8512,6 +8548,110 @@ int main() {
                     "Changed course BYAML invalidates LOD cache fingerprint and rebuilds");
         }
         std::filesystem::remove(cacheTmpPath, rmEc);
+
+        // Retail-coordinate Kakariko, Central Hyrule, Eastern Palace, and Lorule
+        // spatial neighbor graph verification (cardinal-first, capped at 8, FieldDark39 skipped).
+        {
+            const auto lightCourse = buildCourseByaml({
+                {"FieldLight8",  {-112.0F, 0.0F, -48.0F}},
+                {"FieldLight9",  { -80.0F, 0.0F, -48.0F}},
+                {"FieldLight10", { -48.0F, 0.0F, -48.0F}},
+                {"FieldLight11", { -16.0F, 0.0F, -48.0F}},
+                {"FieldLight12", {  16.0F, 0.0F, -48.0F}},
+                {"FieldLight13", {  48.0F, 0.0F, -48.0F}},
+                {"FieldLight15", { 112.0F, 0.0F, -48.0F}},
+                {"FieldLight16", { -96.0F, 0.0F,   0.0F}}, // Kakariko Village (64x64)
+                {"FieldLight17", { -48.0F, 0.0F, -16.0F}},
+                {"FieldLight18", {   0.0F, 0.0F,   0.0F}}, // Hyrule Castle (64x64, 12 1-hop)
+                {"FieldLight19", {  48.0F, 0.0F, -16.0F}},
+                {"FieldLight20", {  96.0F, 0.0F,   0.0F}}, // Eastern Palace (64x64)
+                {"FieldLight21", { -48.0F, 0.0F,  16.0F}}, // Blacksmith
+                {"FieldLight22", {  48.0F, 0.0F,  16.0F}},
+                {"FieldLight23", {-112.0F, 0.0F,  48.0F}},
+                {"FieldLight24", { -80.0F, 0.0F,  48.0F}},
+                {"FieldLight25", { -48.0F, 0.0F,  48.0F}},
+                {"FieldLight26", { -16.0F, 0.0F,  48.0F}},
+                {"FieldLight27", {  16.0F, 0.0F,  48.0F}},
+                {"FieldLight28", {  48.0F, 0.0F,  48.0F}},
+                {"FieldLight34", {  16.0F, 0.0F,  80.0F}},
+            });
+            std::vector<AlbwOverworldAreaNeighborEntry> lightGraph;
+            BuildAlbwOverworldNeighborGraph(lightCourse, lightGraph);
+
+            const auto findNeighbors =
+                [](const std::vector<AlbwOverworldAreaNeighborEntry>& g,
+                   std::string_view areaPath) -> const std::vector<std::string>* {
+                for (const auto& e : g) {
+                    if (e.AreaPath == areaPath) return &e.NeighborPaths;
+                }
+                return nullptr;
+            };
+            const auto containsPath = [](const std::vector<std::string>* vec, std::string_view p) {
+                return vec != nullptr && std::find(vec->begin(), vec->end(), p) != vec->end();
+            };
+
+            const auto* kakarikoNbs = findNeighbors(lightGraph, "/Archive/FieldLight16.szs");
+            Require(kakarikoNbs != nullptr && kakarikoNbs->size() == 8U,
+                    "Kakariko FieldLight16.szs resolves all 6 cardinal + 2 diagonal neighbours");
+            if (kakarikoNbs != nullptr) {
+                for (std::string_view card : {"/Archive/FieldLight17.szs", "/Archive/FieldLight21.szs",
+                                              "/Archive/FieldLight23.szs", "/Archive/FieldLight24.szs",
+                                              "/Archive/FieldLight8.szs", "/Archive/FieldLight9.szs"}) {
+                    const auto it = std::find(kakarikoNbs->begin(), kakarikoNbs->end(), card);
+                    Require(it != kakarikoNbs->end() && (it - kakarikoNbs->begin()) < 6,
+                            "Kakariko cardinal neighbours sit strictly in slots 0..5 before diagonals");
+                }
+                Require(containsPath(kakarikoNbs, "/Archive/FieldLight10.szs") &&
+                            containsPath(kakarikoNbs, "/Archive/FieldLight25.szs"),
+                        "Kakariko diagonal corners fill slots 6..7");
+            }
+            for (std::string_view adj : {"/Archive/FieldLight17.szs", "/Archive/FieldLight21.szs",
+                                         "/Archive/FieldLight23.szs", "/Archive/FieldLight24.szs",
+                                         "/Archive/FieldLight8.szs", "/Archive/FieldLight9.szs",
+                                         "/Archive/FieldLight10.szs", "/Archive/FieldLight25.szs"}) {
+                Require(containsPath(findNeighbors(lightGraph, adj), "/Archive/FieldLight16.szs"),
+                        "Every Kakariko neighbour prefetches Kakariko /Archive/FieldLight16.szs");
+            }
+            Require(containsPath(findNeighbors(lightGraph, "/Archive/FieldLight26.szs"),
+                                 "/Archive/FieldLight27.szs") &&
+                        containsPath(findNeighbors(lightGraph, "/Archive/FieldLight27.szs"),
+                                     "/Archive/FieldLight26.szs") &&
+                        containsPath(findNeighbors(lightGraph, "/Archive/FieldLight27.szs"),
+                                     "/Archive/FieldLight34.szs") &&
+                        containsPath(findNeighbors(lightGraph, "/Archive/FieldLight34.szs"),
+                                     "/Archive/FieldLight27.szs") &&
+                        containsPath(findNeighbors(lightGraph, "/Archive/FieldLight15.szs"),
+                                     "/Archive/FieldLight20.szs") &&
+                        containsPath(findNeighbors(lightGraph, "/Archive/FieldLight20.szs"),
+                                     "/Archive/FieldLight15.szs"),
+                    "Central Hyrule (A26<->A27<->A34) and Eastern Palace (A15<->A20) are wired symmetrically");
+            const auto* castleNbs = findNeighbors(lightGraph, "/Archive/FieldLight18.szs");
+            Require(castleNbs != nullptr && castleNbs->size() == 8U &&
+                        !containsPath(castleNbs, "/Archive/FieldLight10.szs") &&
+                        !containsPath(castleNbs, "/Archive/FieldLight25.szs"),
+                    "Hyrule Castle caps cleanly at 8 cardinal neighbours without letting diagonals displace them");
+
+            const auto darkCourse = buildCourseByaml({
+                {"FieldDark39", {  16.0F, 0.0F, 112.0F}}, // Octoball Derby -> skipped
+                {"FieldDark16", { -96.0F, 0.0F,   0.0F}},
+                {"FieldDark17", { -48.0F, 0.0F, -16.0F}},
+                {"FieldDark18", {   0.0F, 0.0F,   0.0F}},
+                {"FieldDark21", { -48.0F, 0.0F,  16.0F}},
+                {"FieldDark23", {-112.0F, 0.0F,  48.0F}},
+            });
+            std::vector<AlbwOverworldAreaNeighborEntry> darkGraph;
+            BuildAlbwOverworldNeighborGraph(darkCourse, darkGraph);
+            Require(findNeighbors(darkGraph, "/Archive/FieldDark39.szs") == nullptr &&
+                        containsPath(findNeighbors(darkGraph, "/Archive/FieldDark17.szs"),
+                                     "/Archive/FieldDark16.szs") &&
+                        containsPath(findNeighbors(darkGraph, "/Archive/FieldDark17.szs"),
+                                     "/Archive/FieldDark18.szs") &&
+                        containsPath(findNeighbors(darkGraph, "/Archive/FieldDark21.szs"),
+                                     "/Archive/FieldDark16.szs") &&
+                        containsPath(findNeighbors(darkGraph, "/Archive/FieldDark23.szs"),
+                                     "/Archive/FieldDark16.szs"),
+                    "Lorule FieldDark overworld neighbour graph links Thieves' Town/Castle and skips FieldDark39");
+        }
     }
 
     // In-place H3D BCH Clipper unit tests: Rules A/B/C/D, L3 compaction +
@@ -13444,6 +13584,37 @@ int main() {
                             static_cast<unsigned long long>(wb >> 20U), wst.RangesPlanned,
                             static_cast<double>(wst.BytesPlanned) / (1024.0 * 1024.0),
                             foundJack ? 1 : 0, foundField16 ? 1 : 0);
+            }
+            // Verify retail FieldLight_course.byaml & FieldDark_course.byaml neighbour graphs.
+            uint64_t lcOff = 0U, lcSz = 0U, dcOff = 0U, dcSz = 0U;
+            if (realReader.LocateFile(realReader.Context, "World/Byaml/FieldLight_course.byaml", &lcOff, &lcSz) &&
+                realReader.LocateFile(realReader.Context, "World/Byaml/FieldDark_course.byaml", &dcOff, &dcSz)) {
+                std::vector<uint8_t> lcRaw(static_cast<size_t>(lcSz));
+                std::vector<uint8_t> dcRaw(static_cast<size_t>(dcSz));
+                Require(realReader.ReadRange(realReader.Context, lcOff, lcRaw) &&
+                            realReader.ReadRange(realReader.Context, dcOff, dcRaw),
+                        "Real romfs.bin reads FieldLight/FieldDark course BYAMLs");
+                std::vector<AlbwOverworldAreaNeighborEntry> realLight;
+                std::vector<AlbwOverworldAreaNeighborEntry> realDark;
+                BuildAlbwOverworldNeighborGraph(lcRaw, realLight);
+                BuildAlbwOverworldNeighborGraph(dcRaw, realDark);
+                const auto hasRealNb = [](const std::vector<AlbwOverworldAreaNeighborEntry>& g,
+                                          std::string_view area, std::string_view nb) {
+                    for (const auto& e : g) {
+                        if (e.AreaPath == area) {
+                            return std::find(e.NeighborPaths.begin(), e.NeighborPaths.end(), nb) !=
+                                   e.NeighborPaths.end();
+                        }
+                    }
+                    return false;
+                };
+                Require(hasRealNb(realLight, "/Archive/FieldLight17.szs", "/Archive/FieldLight16.szs") &&
+                            hasRealNb(realLight, "/Archive/FieldLight21.szs", "/Archive/FieldLight16.szs") &&
+                            hasRealNb(realLight, "/Archive/FieldLight23.szs", "/Archive/FieldLight16.szs") &&
+                            hasRealNb(realLight, "/Archive/FieldLight24.szs", "/Archive/FieldLight16.szs") &&
+                            hasRealNb(realDark, "/Archive/FieldDark17.szs", "/Archive/FieldDark18.szs") &&
+                            hasRealNb(realDark, "/Archive/FieldDark21.szs", "/Archive/FieldDark16.szs"),
+                        "Real romfs.bin overworld neighbour graph links Kakariko and Lorule Castle neighbours");
             }
         }
     }

@@ -161,4 +161,17 @@ void BuildAlbwOverworldLodVirtualRomFsFilesCached(
     uint32_t candidateIndex,
     std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles);
 
+// Exact 1-hop spatial adjacency list for one overworld archive (cardinal edge
+// neighbours ordered ahead of diagonal corners, sorted by distance, capped at 8).
+struct AlbwOverworldAreaNeighborEntry {
+    std::string AreaPath;
+    std::vector<std::string> NeighborPaths;
+};
+
+// Computes the 1-hop spatial neighbour graph from a FieldLight_course.byaml or
+// FieldDark_course.byaml payload (skipping Octoball Derby FieldDark39 alias).
+void BuildAlbwOverworldNeighborGraph(
+    std::span<const uint8_t> courseByamlRaw,
+    std::vector<AlbwOverworldAreaNeighborEntry>& outEntries);
+
 } // namespace StarboardTitle

@@ -1849,9 +1849,118 @@ struct LodCacheBundle {
     return h;
 }
 
+constexpr size_t kMaxOverworldPrefetchNeighbors = 8U;
+
+void AppendAlbwOverworldNeighborMap(
+    std::span<const uint8_t> courseByamlRaw,
+    std::unordered_map<std::string, std::vector<std::string>>& outMap) {
+    ByamlNode courseRoot;
+    if (!ParseByaml(courseByamlRaw, courseRoot)) {
+        return;
+    }
+    const ByamlNode* setArr = courseRoot.Find("SET");
+    if (setArr == nullptr || setArr->Type != ByamlType::Array) {
+        return;
+    }
+    struct CourseCell {
+        std::string Name;
+        std::string ArchivePath;
+        float PosX = 0.0F;
+        float PosZ = 0.0F;
+        float HalfX = 16.0F;
+        float HalfZ = 16.0F;
+    };
+    std::vector<CourseCell> cells;
+    cells.reserve(setArr->ArrayItems.size());
+    std::unordered_set<std::string> seenNames;
+    for (const auto& entry : setArr->ArrayItems) {
+        const ByamlNode* nmeNode = entry.Find("NME");
+        const ByamlNode* posNode = entry.Find("POS");
+        if (nmeNode == nullptr || nmeNode->Type != ByamlType::String ||
+            posNode == nullptr || posNode->Type != ByamlType::Array ||
+            posNode->ArrayItems.size() < 3U) {
+            continue;
+        }
+        const std::string& name = nmeNode->StrValue;
+        if (name.empty() || name == "FieldDark39" || !seenNames.insert(name).second) {
+            continue;
+        }
+        CourseCell cell;
+        cell.Name = name;
+        cell.ArchivePath = "/Archive/" + name + ".szs";
+        cell.PosX = posNode->ArrayItems[0].AsFloat();
+        cell.PosZ = posNode->ArrayItems[2].AsFloat();
+        cell.HalfX = (std::lround(cell.PosX) % 32L == 0L) ? 32.0F : 16.0F;
+        cell.HalfZ = (std::lround(cell.PosZ) % 32L == 0L) ? 32.0F : 16.0F;
+        cells.push_back(std::move(cell));
+    }
+    struct NeighborCandidate {
+        uint8_t Priority = 1U; // 0 = cardinal shared edge, 1 = diagonal corner
+        float DistSq = 0.0F;
+        const std::string* Path = nullptr;
+    };
+    for (size_t i = 0U; i < cells.size(); ++i) {
+        const CourseCell& self = cells[i];
+        std::vector<NeighborCandidate> cands;
+        for (size_t j = 0U; j < cells.size(); ++j) {
+            if (i == j) {
+                continue;
+            }
+            const CourseCell& other = cells[j];
+            const float dx = other.PosX - self.PosX;
+            const float dz = other.PosZ - self.PosZ;
+            const float distSq = dx * dx + dz * dz;
+            if (distSq < 16.0F) {
+                continue;
+            }
+            const float gapX = std::fabs(dx) - (self.HalfX + other.HalfX);
+            const float gapZ = std::fabs(dz) - (self.HalfZ + other.HalfZ);
+            if (gapX > kMaxOneHopGapUnits || gapZ > kMaxOneHopGapUnits) {
+                continue;
+            }
+            const bool isCardinal =
+                (gapX < -kMaxOneHopGapUnits || gapZ < -kMaxOneHopGapUnits);
+            cands.push_back({static_cast<uint8_t>(isCardinal ? 0U : 1U), distSq, &other.ArchivePath});
+        }
+        std::sort(cands.begin(), cands.end(),
+                  [](const NeighborCandidate& a, const NeighborCandidate& b) {
+                      if (a.Priority != b.Priority) {
+                          return a.Priority < b.Priority;
+                      }
+                      if (a.DistSq != b.DistSq) {
+                          return a.DistSq < b.DistSq;
+                      }
+                      return *a.Path < *b.Path;
+                  });
+        std::vector<std::string> paths;
+        paths.reserve(std::min(cands.size(), kMaxOverworldPrefetchNeighbors));
+        for (const auto& c : cands) {
+            if (paths.size() >= kMaxOverworldPrefetchNeighbors) {
+                break;
+            }
+            paths.push_back(*c.Path);
+        }
+        outMap[self.ArchivePath] = std::move(paths);
+    }
+}
+
+void AttachAlbwPrefetchNeighbors(
+    StarboardCtr::TitleVirtualRomFsFile& vf,
+    const std::unordered_map<std::string, std::vector<std::string>>& neighborMap) {
+#if defined(STARBOARD_CTR_HAS_VIRTUAL_ROMFS_PREFETCH_NEIGHBORS)
+    if (const auto it = neighborMap.find(vf.Path); it != neighborMap.end()) {
+        vf.PrefetchNeighborPaths = it->second;
+    }
+#else
+    (void)vf;
+    (void)neighborMap;
+#endif
+}
+
 void EmitLodVirtualFilesFromBundle(
     const LodCacheBundle& bundle,
     const std::shared_ptr<SharedLowBchCache>& lowCache,
+    const std::unordered_map<std::string, std::vector<std::string>>& neighborMap,
     std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles) {
     outFiles.reserve(outFiles.size() + bundle.StaticFiles.size() + bundle.LazySzsFiles.size());
     for (const auto& sf : bundle.StaticFiles) {
@@ -1873,6 +1982,7 @@ void EmitLodVirtualFilesFromBundle(
         StarboardCtr::TitleVirtualRomFsFile vf;
         vf.Path = lf.Path;
         vf.VirtualSize = expectedVirtualSize;
+        AttachAlbwPrefetchNeighbors(vf, neighborMap);
         vf.LazyGenerator = [baseOff, baseSz, selfMainBchHash, selfFlags, selfHalfX, selfHalfZ,
                             chosenSarc = std::move(extras), lowCache, expectedVirtualSize](
                                const StarboardCtr::TitleRomFsReadRangeFn& readRange,
@@ -4316,10 +4426,18 @@ void BuildAlbwOverworldLodVirtualRomFsFilesCached(
     const uint64_t fingerprint = ComputeLodRomFsFingerprint(
         reader, lightCourseRaw, hasLightCourse, darkCourseRaw, hasDarkCourse);
 
+    std::unordered_map<std::string, std::vector<std::string>> neighborMap;
+    if (hasLightCourse) {
+        AppendAlbwOverworldNeighborMap(lightCourseRaw, neighborMap);
+    }
+    if (hasDarkCourse) {
+        AppendAlbwOverworldNeighborMap(darkCourseRaw, neighborMap);
+    }
+
     LodCacheBundle bundle;
     size_t cachedBytes = 0U;
     if (TryLoadLodCache(cachePath, fingerprint, bundle, *lowCache, &cachedBytes)) {
-        EmitLodVirtualFilesFromBundle(bundle, lowCache, outFiles);
+        EmitLodVirtualFilesFromBundle(bundle, lowCache, neighborMap, outFiles);
         std::fprintf(stderr,
                      "ALBW_OVERWORLD_LOD cache=hit static=%zu lazy=%zu bytes=%zu\n",
                      bundle.StaticFiles.size(), bundle.LazySzsFiles.size(), cachedBytes);
@@ -4333,7 +4451,7 @@ void BuildAlbwOverworldLodVirtualRomFsFilesCached(
         BuildWorldOverworldLodFiles(reader, "FieldDark", darkCourseRaw, lowCache, bundle);
     }
     TrySaveLodCache(cachePath, fingerprint, bundle, *lowCache);
-    EmitLodVirtualFilesFromBundle(bundle, lowCache, outFiles);
+    EmitLodVirtualFilesFromBundle(bundle, lowCache, neighborMap, outFiles);
 }
 
 void BuildAlbwOverworldLodVirtualRomFsFiles(
@@ -4497,6 +4615,8 @@ void BuildLegacyWorldLodFiles(const StarboardCtr::TitleRomFsReader& reader,
     const bool useFastYaz0 = (layout == LegacyLodLayout::FastYaz0LowNoMainOff);
     const uint64_t sarcCap = useFastYaz0 ? 5'400'000ULL : 10'500'000ULL;
     const float maxGap = useFastYaz0 ? 1.0F : 2.0F;
+    std::unordered_map<std::string, std::vector<std::string>> neighborMap;
+    AppendAlbwOverworldNeighborMap(courseRaw, neighborMap);
 
     struct AreaInfo {
         std::string Name;
@@ -4737,6 +4857,7 @@ void BuildLegacyWorldLodFiles(const StarboardCtr::TitleRomFsReader& reader,
         StarboardCtr::TitleVirtualRomFsFile szsVf;
         szsVf.Path = "/Archive/" + self.Name + ".szs";
         szsVf.VirtualSize = expectedVirtualSize;
+        AttachAlbwPrefetchNeighbors(szsVf, neighborMap);
         szsVf.LazyGenerator = [baseOff, baseSz, chosenSarc = std::move(chosenSarc), lowCache,
                                expectedVirtualSize, useFastYaz0](
                                   const StarboardCtr::TitleRomFsReadRangeFn& readRange,
@@ -4769,6 +4890,23 @@ bool BuildAlbwLegacyOverworldLodVirtualRomFsFiles(
         BuildLegacyWorldLodFiles(reader, darkCourseRaw, layout, lowCache, outFiles);
     }
     return !outFiles.empty();
+}
+
+void BuildAlbwOverworldNeighborGraph(
+    std::span<const uint8_t> courseByamlRaw,
+    std::vector<AlbwOverworldAreaNeighborEntry>& outEntries) {
+    outEntries.clear();
+    std::unordered_map<std::string, std::vector<std::string>> neighborMap;
+    AppendAlbwOverworldNeighborMap(courseByamlRaw, neighborMap);
+    outEntries.reserve(neighborMap.size());
+    for (auto& [path, neighbors] : neighborMap) {
+        outEntries.push_back(AlbwOverworldAreaNeighborEntry{path, std::move(neighbors)});
+    }
+    std::sort(outEntries.begin(), outEntries.end(),
+              [](const AlbwOverworldAreaNeighborEntry& a,
+                 const AlbwOverworldAreaNeighborEntry& b) {
+                  return a.AreaPath < b.AreaPath;
+              });
 }
 
 } // namespace StarboardTitle
