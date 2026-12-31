@@ -1047,6 +1047,7 @@ inline constexpr std::string_view kAlbwPostTuneMigrationMarker = ".albw_v4_wave1
 inline constexpr std::string_view kAlbwWave14EarlySubmitMigrationMarker = ".albw_v5_wave14_early_submit";
 inline constexpr std::string_view kAlbwWave28lPostTuneMigrationMarker = ".albw_v6_wave28l_cas";
 inline constexpr std::string_view kAlbwWave28qEarlySubmitMigrationMarker = ".albw_v7_wave28q_early_submit";
+inline constexpr std::string_view kAlbwWave65UiMigrationMarker = ".albw_v8_wave65_ui";
 
 // One-time safe SD config migration:
 // - Wave 11 (.albw_v3_wave11_tune): updates untouched default post_ao (1 -> 0)
@@ -1076,6 +1077,7 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
         const auto wave14MarkerPath = configDir / kAlbwWave14EarlySubmitMigrationMarker;
         const auto wave28lMarkerPath = configDir / kAlbwWave28lPostTuneMigrationMarker;
         const auto wave28qMarkerPath = configDir / kAlbwWave28qEarlySubmitMigrationMarker;
+        const auto wave65UiMarkerPath = configDir / kAlbwWave65UiMigrationMarker;
         const bool needWave11 = !std::filesystem::exists(wave11MarkerPath, ec);
         if (ec) {
             return false;
@@ -1096,7 +1098,11 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
         if (ec) {
             return false;
         }
-        if (!needWave11 && !needWave13d && !needWave14 && !needWave28l && !needWave28q) {
+        const bool needWave65Ui = !std::filesystem::exists(wave65UiMarkerPath, ec);
+        if (ec) {
+            return false;
+        }
+        if (!needWave11 && !needWave13d && !needWave14 && !needWave28l && !needWave28q && !needWave65Ui) {
             return false;
         }
         const auto writeMarker = [](const std::filesystem::path& path) {
@@ -1267,6 +1273,25 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
             writeMarker(wave28qMarkerPath);
         }
 
+        if (needWave65Ui) {
+            // One-time safe Wave 65 UI migration: ALBW prefers proportional
+            // Switch OS / config/menu_font.ttf UI typography (PreferGameBodyFont =
+            // false). A stale config/menu_system_font containing "0" disables both
+            // Switch OS shared fonts and config/menu_font.ttf, forcing bitmap8x8 on
+            // the Loading Screen and non-system fallback in Settings. Remove stale
+            // "0" once while strictly preserving explicit "1", custom
+            // config/menu_font.ttf, and any post-marker user edit.
+            const auto menuFontCfgPath = configDir / "menu_system_font";
+            if (readTrimmedFile(menuFontCfgPath, trimmed) == 1 && trimmed == "0") {
+                std::filesystem::remove(menuFontCfgPath, ec);
+                if (ec) {
+                    return false;
+                }
+                anyRewritten = true;
+            }
+            writeMarker(wave65UiMarkerPath);
+        }
+
         return anyRewritten;
     } catch (...) {
         return false;
@@ -1297,7 +1322,8 @@ inline void RegisterTitleHooks() noexcept {
     h.Identity.TextFontName = "@largest-font";
     h.Identity.SmallFontName = "";
     // Hyrule canopy emerald, deep forest slate, and antique Triforce gold theme.
-    h.MenuTheme.Dim = StarboardCtr::PackRgba32(4, 10, 7, 154);
+    // Deep backdrop scrim (alpha 212) keeps paused gameplay calm behind Settings.
+    h.MenuTheme.Dim = StarboardCtr::PackRgba32(4, 10, 7, 212);
     h.MenuTheme.Shadow = StarboardCtr::PackRgba32(2, 8, 5, 170);
     h.MenuTheme.Rim = StarboardCtr::PackRgba32(218, 182, 84, 245);
     h.MenuTheme.Panel = StarboardCtr::PackRgba32(22, 52, 34, 252);

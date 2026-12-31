@@ -847,7 +847,8 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
 [[nodiscard]] inline bool AlbwKinstaTutorialOverlayVisible(const AlbwMenuShared& shared) noexcept {
     const AlbwGuestSnapshot& snapshot = shared.Snapshot;
     const bool alive = snapshot.MaxHp == 0U || snapshot.Hp > 0U;
-    return !shared.Menu.Open && snapshot.PlayerValid && alive && !shared.Menu.LowerScreenShown &&
+    return !shared.Menu.Open && !shared.Menu.HideHud && snapshot.PlayerValid && alive &&
+           !shared.Menu.LowerScreenShown &&
            (snapshot.KinstaTutorialActive || (snapshot.EventActive && snapshot.KinstaMapOpen));
 }
 
@@ -880,7 +881,7 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
     } else {
         menu.LowerHudDebounced = false;
     }
-    menu.HideHud = input.HideHud;
+    menu.HideHud = input.HideHud || input.SettingsMenuOpen;
     if (input.GuestPadValid) {
         menu.BootsGlyph = input.GlyphForGuestL;
         menu.ShieldGlyph = input.GlyphForGuestR;
@@ -1103,7 +1104,7 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
     result.HideHud = menu.Open && !AlbwWarpDialogHidden(shared);
     result.SuppressAutoModal = dead;
     result.SuppressSubtitleStrip = snapshot.CutsceneSkipActive;
-    if (!dead && !menu.Open && !input.HideHud &&
+    if (!dead && !menu.Open && !menu.HideHud &&
         (minimapOnlyNow || menu.CloseToMinimap ||
          (AlbwKinstaTutorialOverlayVisible(shared) && !snapshot.KinstaMapOpen))) {
         // Clear bottom-left circular minimap / Maiamai tutorial prompt pill so
@@ -2118,9 +2119,11 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
     const bool pauseCloseHoldingHud =
         !shared.Menu.Open &&
         (shared.Menu.PauseCloseWaitForEquip || shared.Menu.PauseCloseHoldFrames > 1U);
+    const bool settingsHidingHud =
+        input.SettingsMenuOpen || shared.Menu.ClosingToSettings;
     result.HideHud = (shared.Menu.Open && !mapOpeningLiftoff && !AlbwWarpDialogHidden(shared)) ||
-                     pauseCloseHoldingHud;
-    if (shared.Menu.Open || shared.Menu.PauseCloseHoldFrames > 0U) {
+                     pauseCloseHoldingHud || settingsHidingHud;
+    if (shared.Menu.Open || shared.Menu.PauseCloseHoldFrames > 0U || settingsHidingHud) {
         result.BottomLeftAvoidWidth = 0.0F;
     }
     if (!result.HideHud) {

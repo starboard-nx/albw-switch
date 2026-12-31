@@ -5019,23 +5019,69 @@ void TestNativeMenuPauseHold() {
     in.Pressed = in.Held = B::A;
     r = AlbwMenuHandleInput(shared, in);
     Require(shared.Menu.Open && shared.Menu.ClosingToSettings && !r.HoldsGuest &&
-                r.NativeWorldPauseActive && r.OpenSettingsMenu && shared.WantWorldPause,
-            "Selecting Settings keeps native world-pause BGM active through handoff and requests Starboard Settings");
+                r.NativeWorldPauseActive && r.OpenSettingsMenu && shared.WantWorldPause &&
+                r.HideHud && !r.SuppressLowerHud && r.BottomLeftAvoidWidth == 0.0F,
+            "Selecting Settings keeps native world-pause BGM and HideHud active through handoff and requests Starboard Settings");
     // Next frame: Starboard Settings takes focus (input.Blocked = true, SettingsMenuOpen = true) ->
-    // native menu closes cleanly while keeping WantWorldPause + NativeWorldPauseActive live so BGM keeps playing!
+    // native menu closes cleanly while keeping WantWorldPause + NativeWorldPauseActive + HideHud live!
     in.Seconds = 2.32;
     in.Pressed = in.Held = 0U;
     in.Blocked = true;
     in.SettingsMenuOpen = true;
     r = AlbwMenuHandleInput(shared, in);
     Require(!shared.Menu.Open && !shared.Menu.ClosingToSettings && !r.HoldsGuest &&
-                r.NativeWorldPauseActive && shared.WantWorldPause,
-            "Native menu closes cleanly once Starboard Settings opens while keeping ducked BGM playing");
+                r.NativeWorldPauseActive && shared.WantWorldPause &&
+                r.HideHud && !r.SuppressLowerHud && r.BottomLeftAvoidWidth == 0.0F &&
+                !AlbwMinimapUp(shared) && !AlbwDungeonKeysHudVisible(shared) &&
+                !AlbwOverlayVisible(shared),
+            "Native menu closes cleanly once Starboard Settings opens while keeping ducked BGM and HideHud active");
     in.Blocked = false;
     in.SettingsMenuOpen = false;
     r = AlbwMenuHandleInput(shared, in);
-    Require(!shared.WantWorldPause && !r.NativeWorldPauseActive,
-            "Closing Starboard Settings releases native world pause and unducks BGM");
+    Require(!shared.WantWorldPause && !r.NativeWorldPauseActive && !r.HideHud,
+            "Closing Starboard Settings releases native world pause, HideHud, and unducks BGM");
+
+    // Opening Starboard Settings directly from live gameplay (e.g. L+R+-) hides
+    // gameplay HUD (upper hearts/stamina + lower Rupees/Y/X via HideHud), corner
+    // minimap, and dungeon keys cleanly without triggering SuppressLowerHud, then
+    // restores all of them immediately on close.
+    {
+        AlbwMenuShared live{};
+        live.Snapshot.PlayerValid = true;
+        live.Snapshot.World = 4; // Dungeon with keys + minimap
+        live.Snapshot.Hp = 12U;
+        live.Snapshot.MaxHp = 12U;
+        live.Snapshot.SmallKeys = 2U;
+        live.Menu.MinimapEnabled = true;
+        live.Menu.MapOnLower = true;
+        StarboardCtr::TitleOverlayInput li{};
+        li.Seconds = 10.0;
+        li.LowerHudPresent = true;
+        auto liveRes = AlbwMenuHandleInput(live, li);
+        Require(!liveRes.HideHud && !liveRes.SuppressLowerHud &&
+                    AlbwMinimapUp(live) && AlbwDungeonKeysHudVisible(live) &&
+                    AlbwOverlayVisible(live) && liveRes.BottomLeftAvoidWidth > 0.0F,
+                "Live dungeon gameplay shows HUD, minimap, and dungeon keys before Settings opens");
+        li.Seconds = 10.05;
+        li.Blocked = true;
+        li.SettingsMenuOpen = true;
+        liveRes = AlbwMenuHandleInput(live, li);
+        Require(liveRes.HideHud && !liveRes.SuppressLowerHud &&
+                    liveRes.BottomLeftAvoidWidth == 0.0F &&
+                    liveRes.NativeWorldPauseActive && live.WantWorldPause &&
+                    !AlbwMinimapUp(live) && !AlbwDungeonKeysHudVisible(live) &&
+                    !AlbwOverlayVisible(live),
+                "Opening Settings directly from live gameplay strips gameplay HUD, minimap, and dungeon keys");
+        li.Seconds = 10.10;
+        li.Blocked = false;
+        li.SettingsMenuOpen = false;
+        liveRes = AlbwMenuHandleInput(live, li);
+        Require(!liveRes.HideHud && !liveRes.SuppressLowerHud &&
+                    !liveRes.NativeWorldPauseActive && !live.WantWorldPause &&
+                    AlbwMinimapUp(live) && AlbwDungeonKeysHudVisible(live) &&
+                    AlbwOverlayVisible(live),
+                "Closing Settings restores gameplay HUD, minimap, and dungeon keys immediately");
+    }
 
     // Gear tab cursor graph: all 26 slots (including all 3 inner Pendants 9..11) must be reachable.
     {
@@ -7129,6 +7175,7 @@ void TestMsbtParserAndWave1Extras() {
                     !hooksReg.MenuTheme.UseGameTitleFont &&
                     !hooksReg.MenuTheme.UseGameOverlayTitleFont &&
                     !hooksReg.MenuTheme.PreferGameBodyFont &&
+                    hooksReg.MenuTheme.Dim == StarboardCtr::PackRgba32(4, 10, 7, 212) &&
                     hooksReg.CutsceneSkip.Enabled() &&
                     hooksReg.CutsceneSkip.ConsumePlusWhileActive &&
                     hooksReg.CutsceneSkip.HiddenUntilPressed &&
@@ -14204,7 +14251,8 @@ int main() {
                         kAlbwPostTuneMigrationMarker == ".albw_v4_wave13d_tune" &&
                         kAlbwWave14EarlySubmitMigrationMarker == ".albw_v5_wave14_early_submit" &&
                         kAlbwWave28lPostTuneMigrationMarker == ".albw_v6_wave28l_cas" &&
-                        kAlbwWave28qEarlySubmitMigrationMarker == ".albw_v7_wave28q_early_submit",
+                        kAlbwWave28qEarlySubmitMigrationMarker == ".albw_v7_wave28q_early_submit" &&
+                        kAlbwWave65UiMigrationMarker == ".albw_v8_wave65_ui",
                     "Wave 11, Wave 13D, Wave 14, Wave 28L, and Wave 28Q migration markers are distinct");
 
             const auto readAll = [](const std::filesystem::path& p) {
@@ -14309,8 +14357,44 @@ int main() {
             writeAll(dirWave28l / "deko3d_early_submit", "64\n");
             Require(MigrateAlbwPostTuneConfig(dirWave28l) &&
                         readAll(dirWave28l / "deko3d_early_submit") == "40\n" &&
-                        std::filesystem::exists(dirWave28l / kAlbwWave28qEarlySubmitMigrationMarker, ec),
+                        std::filesystem::exists(dirWave28l / kAlbwWave28qEarlySubmitMigrationMarker, ec) &&
+                        std::filesystem::exists(dirWave28l / kAlbwWave65UiMigrationMarker, ec),
                     "Wave 28L install upgrades untouched deko3d_early_submit=64 -> 40");
+
+            // (c4) Wave 65 UI migration removes stale config/menu_system_font="0" once
+            //      while preserving custom menu_font.ttf, explicit menu_system_font="1",
+            //      and any post-marker user override back to "0".
+            const auto dirWave65Stale = baseTmp / "legacy_wave65_stale_font";
+            std::filesystem::create_directories(dirWave65Stale, ec);
+            writeAll(dirWave65Stale / kAlbwWave11MigrationMarker, "1\n");
+            writeAll(dirWave65Stale / kAlbwPostTuneMigrationMarker, "1\n");
+            writeAll(dirWave65Stale / kAlbwWave14EarlySubmitMigrationMarker, "1\n");
+            writeAll(dirWave65Stale / kAlbwWave28lPostTuneMigrationMarker, "1\n");
+            writeAll(dirWave65Stale / kAlbwWave28qEarlySubmitMigrationMarker, "1\n");
+            writeAll(dirWave65Stale / "menu_system_font", "0\n");
+            writeAll(dirWave65Stale / "menu_font.ttf", "ttf-placeholder");
+            Require(MigrateAlbwPostTuneConfig(dirWave65Stale) &&
+                        !std::filesystem::exists(dirWave65Stale / "menu_system_font", ec) &&
+                        readAll(dirWave65Stale / "menu_font.ttf") == "ttf-placeholder" &&
+                        std::filesystem::exists(dirWave65Stale / kAlbwWave65UiMigrationMarker, ec),
+                    "Wave 65 UI migration removes stale menu_system_font=0 once while preserving menu_font.ttf");
+            writeAll(dirWave65Stale / "menu_system_font", "0\n");
+            Require(!MigrateAlbwPostTuneConfig(dirWave65Stale) &&
+                        readAll(dirWave65Stale / "menu_system_font") == "0\n",
+                    "Post-marker user menu_system_font=0 is strictly preserved");
+
+            const auto dirWave65Explicit1 = baseTmp / "legacy_wave65_explicit1";
+            std::filesystem::create_directories(dirWave65Explicit1, ec);
+            writeAll(dirWave65Explicit1 / kAlbwWave11MigrationMarker, "1\n");
+            writeAll(dirWave65Explicit1 / kAlbwPostTuneMigrationMarker, "1\n");
+            writeAll(dirWave65Explicit1 / kAlbwWave14EarlySubmitMigrationMarker, "1\n");
+            writeAll(dirWave65Explicit1 / kAlbwWave28lPostTuneMigrationMarker, "1\n");
+            writeAll(dirWave65Explicit1 / kAlbwWave28qEarlySubmitMigrationMarker, "1\n");
+            writeAll(dirWave65Explicit1 / "menu_system_font", "1\n");
+            Require(!MigrateAlbwPostTuneConfig(dirWave65Explicit1) &&
+                        readAll(dirWave65Explicit1 / "menu_system_font") == "1\n" &&
+                        std::filesystem::exists(dirWave65Explicit1 / kAlbwWave65UiMigrationMarker, ec),
+                    "Wave 65 UI migration preserves explicit menu_system_font=1");
 
             // (d) Untouched v2 cas=0.22 and v1 pre-edgeaa migrate cleanly.
             const auto dirV2Legacy = baseTmp / "legacy_v2";
