@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 
@@ -589,24 +590,60 @@ bool AlbwSeedExtraFragmentStatesInDir(const char* shaderCacheDir) noexcept {
             while (!firstLine.empty() && (firstLine.back() == '\r' || firstLine.back() == '\n')) {
                 firstLine.pop_back();
             }
-            // Up to date with our current managed revision: no disk write needed.
             if (firstLine == kAlbwExtraFragmentStatesBanner) {
-                return false;
-            }
-            // Preserve any user-authored custom extra_fragment_states.txt that does
-            // not carry our managed version banner.
-            if (firstLine.rfind(kAlbwExtraFragmentStatesManagedPrefix, 0U) != 0U) {
+                // Current managed revision. Rewrite only when the file is a
+                // strict prefix of the seed list: the mark of a write cut
+                // short (power loss, card pulled), which would otherwise hide
+                // the missing states from the shader precompiler for good.
+                // Anything else under the current banner is left as it is.
+                existing.clear();
+                existing.seekg(0, std::ios::beg);
+                const std::string have((std::istreambuf_iterator<char>(existing)),
+                                       std::istreambuf_iterator<char>());
+                const bool cutShort =
+                    have.size() < kAlbwExtraFragmentStatesText.size() &&
+                    kAlbwExtraFragmentStatesText.substr(0U, have.size()) == have;
+                if (!cutShort) {
+                    return false;
+                }
+            } else if (firstLine.rfind(kAlbwExtraFragmentStatesManagedPrefix, 0U) != 0U) {
+                // Preserve any user-authored custom extra_fragment_states.txt
+                // that does not carry our managed version banner.
                 return false;
             }
         }
-        std::ofstream out(statesPath, std::ios::out | std::ios::binary | std::ios::trunc);
-        if (!out.good()) {
+        // Write a sibling temp file and rename it over the target, so the
+        // target is always either the old file or the complete new one.
+        std::filesystem::path tmpPath = statesPath;
+        tmpPath += ".tmp";
+        bool wrote = false;
+        {
+            std::ofstream out(tmpPath, std::ios::out | std::ios::binary | std::ios::trunc);
+            if (out.good()) {
+                out.write(kAlbwExtraFragmentStatesText.data(),
+                          static_cast<std::streamsize>(kAlbwExtraFragmentStatesText.size()));
+                out.flush();
+                wrote = out.good();
+            }
+        }
+        std::error_code ec;
+        if (!wrote) {
+            std::filesystem::remove(tmpPath, ec);
             return false;
         }
-        out.write(kAlbwExtraFragmentStatesText.data(),
-                  static_cast<std::streamsize>(kAlbwExtraFragmentStatesText.size()));
-        out.flush();
-        return out.good();
+        std::filesystem::rename(tmpPath, statesPath, ec);
+        if (ec) {
+            // Horizon's FAT driver does not replace an existing file on rename.
+            std::error_code rmEc;
+            std::filesystem::remove(statesPath, rmEc);
+            ec.clear();
+            std::filesystem::rename(tmpPath, statesPath, ec);
+            if (ec) {
+                std::filesystem::remove(tmpPath, rmEc);
+                return false;
+            }
+        }
+        return true;
     } catch (...) {
         return false;
     }

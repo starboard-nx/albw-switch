@@ -8080,6 +8080,52 @@ int main() {
                     std::memcmp(prefix.data(), raw.data(), 64U) == 0,
                 "DecompressAlbwYaz0 prefix decode returns exact leading bytes");
 
+        // Streamed store-mode encode must equal the one-shot encode of the
+        // concatenated payload for every group alignment, including empty
+        // pieces, pads longer than the internal zero block, and an empty list.
+        {
+            bool piecesMatch = true;
+            uint32_t rng = 0x1234ABCDU;
+            const auto nextRand = [&rng]() noexcept {
+                rng = rng * 1664525U + 1013904223U;
+                return rng >> 8U;
+            };
+            for (int round = 0; round < 64 && piecesMatch; ++round) {
+                const size_t pieceCount = static_cast<size_t>(nextRand() % 7U);
+                std::vector<std::vector<uint8_t>> payloads(pieceCount);
+                std::vector<AlbwYaz0StorePiece> pieces(pieceCount);
+                std::vector<uint8_t> flat;
+                for (size_t i = 0U; i < pieceCount; ++i) {
+                    const uint32_t kind = nextRand() % 4U;
+                    const size_t len = (kind == 0U) ? 0U
+                                       : (kind == 1U) ? static_cast<size_t>(nextRand() % 9U)
+                                                      : static_cast<size_t>(nextRand() % 3000U);
+                    payloads[i].resize(len);
+                    for (auto& b : payloads[i]) {
+                        b = static_cast<uint8_t>(nextRand() & 0xFFU);
+                    }
+                    const size_t pad = (nextRand() % 3U == 0U)
+                                           ? static_cast<size_t>(nextRand() % 700U)
+                                           : static_cast<size_t>(nextRand() % 5U);
+                    pieces[i].Bytes = payloads[i];
+                    pieces[i].ZeroPadAfter = pad;
+                    flat.insert(flat.end(), payloads[i].begin(), payloads[i].end());
+                    flat.insert(flat.end(), pad, static_cast<uint8_t>(0U));
+                }
+                std::vector<uint8_t> oneShot;
+                EncodeAlbwYaz0Store(flat, oneShot);
+                // Pre-fill the output with junk so stale bytes would show.
+                std::vector<uint8_t> streamed(oneShot.size() + 5U, static_cast<uint8_t>(0xA5U));
+                EncodeAlbwYaz0StorePieces(pieces, streamed);
+                std::vector<uint8_t> back;
+                if (streamed != oneShot || !DecompressAlbwYaz0(streamed, back) || back != flat) {
+                    piecesMatch = false;
+                }
+            }
+            Require(piecesMatch,
+                    "EncodeAlbwYaz0StorePieces is byte-identical to EncodeAlbwYaz0Store over the concatenated payload");
+        }
+
         // Fast hash-table Yaz0 compression must compress repetitive data well below
         // raw size and round-trip identically via DecompressAlbwYaz0.
         std::vector<uint8_t> rep(4096U);
@@ -8559,6 +8605,46 @@ int main() {
                     warmArea1Bytes == coldArea1Szs,
                 "Warm LOD cache LazyGenerator synthesizes byte-for-byte identical SARC");
 
+        // Every synthesized region archive of this fixture must stay
+        // byte-identical to the output of the original three-copy merge path
+        // (hash recorded from that implementation before it was replaced by
+        // the zero-copy streamed merge).
+        {
+            uint64_t lazyHash = 0xCBF29CE484222325ULL;
+            size_t lazyCount = 0U;
+            bool lazyOk = true;
+            for (const auto& vf : virtualFiles) {
+                if (!vf.LazyGenerator) {
+                    continue;
+                }
+                std::vector<uint8_t> bytes;
+                if (!vf.LazyGenerator(
+                        [&](uint64_t off, std::span<uint8_t> dst) -> bool {
+                            return reader.ReadRange(reader.Context, off, dst);
+                        },
+                        bytes) ||
+                    bytes.size() != vf.VirtualSize) {
+                    lazyOk = false;
+                    break;
+                }
+                ++lazyCount;
+                for (const char c : vf.Path) {
+                    lazyHash = (lazyHash ^ static_cast<uint8_t>(c)) * 0x100000001B3ULL;
+                }
+                for (const uint8_t v : bytes) {
+                    lazyHash = (lazyHash ^ v) * 0x100000001B3ULL;
+                }
+            }
+            constexpr uint64_t kGoldenLazyHash = 0x7688F16A6AE9EFE5ULL;
+            constexpr size_t kGoldenLazyCount = 9U;
+            if (lazyHash != kGoldenLazyHash || lazyCount != kGoldenLazyCount) {
+                std::fprintf(stderr, "lazy archive hash=0x%016llX count=%zu\n",
+                             static_cast<unsigned long long>(lazyHash), lazyCount);
+            }
+            Require(lazyOk && lazyCount == kGoldenLazyCount && lazyHash == kGoldenLazyHash,
+                    "Zero-copy streamed region archive merge is byte-identical to the original merge for every lazy archive");
+        }
+
         // Corrupt cache file -> checksum rejects cleanly and rebuilds.
         {
             std::FILE* cfp = std::fopen(cacheTmpPath.c_str(), "r+b");
@@ -8677,6 +8763,35 @@ int main() {
                         !containsPath(castleNbs, "/Archive/FieldLight10.szs") &&
                         !containsPath(castleNbs, "/Archive/FieldLight25.szs"),
                     "Hyrule Castle caps cleanly at 8 cardinal neighbours without letting diagonals displace them");
+
+            // Prewarm order: a 64x64 hub sharing a full border is queued ahead
+            // of the 32x32 cells, so Kakariko is the first archive prewarmed
+            // from each of its six edge neighbours; cardinals still precede
+            // diagonals and equal-size cells keep their distance order.
+            for (std::string_view adj : {"/Archive/FieldLight17.szs", "/Archive/FieldLight21.szs",
+                                         "/Archive/FieldLight23.szs", "/Archive/FieldLight24.szs",
+                                         "/Archive/FieldLight8.szs", "/Archive/FieldLight9.szs"}) {
+                const auto* nbs = findNeighbors(lightGraph, adj);
+                Require(nbs != nullptr && !nbs->empty() &&
+                            nbs->front() == "/Archive/FieldLight16.szs",
+                        "Kakariko FieldLight16.szs is the first prewarm target of every edge neighbour");
+            }
+            {
+                const auto* a17 = findNeighbors(lightGraph, "/Archive/FieldLight17.szs");
+                const std::vector<std::string> want17 = {
+                    "/Archive/FieldLight16.szs", "/Archive/FieldLight18.szs",
+                    "/Archive/FieldLight10.szs", "/Archive/FieldLight21.szs",
+                    "/Archive/FieldLight11.szs", "/Archive/FieldLight9.szs"};
+                Require(a17 != nullptr && *a17 == want17,
+                        "FieldLight17 prewarm order is hubs, then small cardinals by distance, then diagonals");
+                const auto* a27 = findNeighbors(lightGraph, "/Archive/FieldLight27.szs");
+                Require(a27 != nullptr && a27->size() >= 4U &&
+                            (*a27)[0] == "/Archive/FieldLight18.szs" &&
+                            (*a27)[1] == "/Archive/FieldLight26.szs" &&
+                            (*a27)[2] == "/Archive/FieldLight28.szs" &&
+                            (*a27)[3] == "/Archive/FieldLight34.szs",
+                        "Link's House FieldLight27 prewarms the castle hub first, then equal-size cardinals in stable order");
+            }
 
             const auto darkCourse = buildCourseByaml({
                 {"FieldDark39", {  16.0F, 0.0F, 112.0F}}, // Octoball Derby -> skipped
@@ -14561,7 +14676,70 @@ int main() {
                 Require(got.find("my_custom 080=1 0c0=0") != std::string::npos,
                         "preserved user ALBW extra_fragment_states.txt must remain intact");
             }
+            const auto readSeed = [&]() {
+                std::ifstream in(seedFile, std::ios::binary);
+                return std::string((std::istreambuf_iterator<char>(in)),
+                                   std::istreambuf_iterator<char>());
+            };
+            const std::filesystem::path seedTmp = tmpDir / "extra_fragment_states.txt.tmp";
+            // A managed file cut short by an interrupted write (current banner,
+            // strict prefix of the seed list) is repaired instead of being
+            // taken for up to date.
+            for (const size_t keep : {kAlbwExtraFragmentStatesBanner.size() + 1U,
+                                      kAlbwExtraFragmentStatesText.size() / 2U,
+                                      kAlbwExtraFragmentStatesText.size() - 1U}) {
+                {
+                    std::ofstream cut(seedFile, std::ios::binary | std::ios::trunc);
+                    cut << kAlbwExtraFragmentStatesText.substr(0U, keep);
+                }
+                Require(AlbwSeedExtraFragmentStatesInDir(tmpDir.c_str()) &&
+                            readSeed() == kAlbwExtraFragmentStatesText,
+                        "cut-short managed ALBW v2 seed file must be repaired to the full seed list");
+                Require(!std::filesystem::exists(seedTmp, ec),
+                        "ALBW seed repair must not leave its temp file behind");
+            }
+            Require(!AlbwSeedExtraFragmentStatesInDir(tmpDir.c_str()),
+                    "repaired ALBW seed file must be up to date on the next call");
+            // Current banner with different content is not a cut-short write
+            // and is left alone.
+            {
+                std::ofstream edited(seedFile, std::ios::binary | std::ios::trunc);
+                edited << kAlbwExtraFragmentStatesBanner << "\nmy_extra 080=1 0c0=0\n";
+            }
+            Require(!AlbwSeedExtraFragmentStatesInDir(tmpDir.c_str()) &&
+                        readSeed().find("my_extra 080=1 0c0=0") != std::string::npos,
+                    "edited ALBW seed file under the current banner must be preserved");
+            // A stale temp file from an interrupted earlier seed must not block
+            // the next seed or survive it, and the target must never be seen
+            // half written: it is replaced by rename only.
+            {
+                std::ofstream oldManaged(seedFile, std::ios::binary | std::ios::trunc);
+                oldManaged << "# albw-extra-fragment-states v1\nalbw_dlg_00 080=11001\n";
+                std::ofstream stale(seedTmp, std::ios::binary | std::ios::trunc);
+                stale << "# albw-extra-fragment-states v2\nalbw_dlg_00 08";
+            }
+            Require(AlbwSeedExtraFragmentStatesInDir(tmpDir.c_str()) &&
+                        readSeed() == kAlbwExtraFragmentStatesText &&
+                        !std::filesystem::exists(seedTmp, ec),
+                    "ALBW seed upgrade must replace the target through a temp file and remove a stale temp file");
             std::filesystem::remove_all(tmpDir, ec);
+
+            // Kit/header parity: the kit's extra_fragment_states.txt must be the
+            // seed list byte for byte (skipped when the kit is not next to the
+            // test source, e.g. an exported test tree).
+            {
+                const std::filesystem::path kitFile =
+                    std::filesystem::path(__FILE__).parent_path().parent_path() / "kit" /
+                    "extra_fragment_states.txt";
+                std::error_code kitEc;
+                if (std::filesystem::exists(kitFile, kitEc) && !kitEc) {
+                    std::ifstream in(kitFile, std::ios::binary);
+                    const std::string kitText((std::istreambuf_iterator<char>(in)),
+                                              std::istreambuf_iterator<char>());
+                    Require(kitText == kAlbwExtraFragmentStatesText,
+                            "kit/extra_fragment_states.txt must match kAlbwExtraFragmentStatesText byte-for-byte");
+                }
+            }
         }
 
         // 5) Shadow Link Opponent/Signpost Cards (Gm_SRCMainSystemBaseB /

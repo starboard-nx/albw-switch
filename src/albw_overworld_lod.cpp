@@ -1589,29 +1589,35 @@ bool SynthesizeMergedSzs(const StarboardCtr::TitleRomFsReadRangeFn& readBaseRang
         return false;
     }
 
+    // Untouched base entries stay zero-copy views into the decompressed base
+    // SARC; only donor payloads and the (optionally skirt-clipped) self main
+    // BCH own storage. The merged archive is then streamed straight into its
+    // store-mode Yaz0 form, so a region archive is copied once instead of
+    // three times (per-entry copy, intermediate SARC image, Yaz0 pass), which
+    // keeps background neighbour prewarm short and its peak heap use low.
     struct MergedEntry {
         uint32_t Hash = 0U;
         uint32_t Attr = 0U;
-        std::vector<uint8_t> Bytes;
+        std::span<uint8_t> Bytes;
     };
     std::vector<MergedEntry> merged;
     merged.reserve(hdr.Nodes.size() + extras.size());
+    // Moving a std::vector keeps its heap buffer, so spans into these payloads
+    // stay valid while the outer vector grows.
+    std::vector<std::vector<uint8_t>> ownedPayloads;
+    ownedPayloads.reserve(extras.size() + 1U);
     size_t selfMainIdx = static_cast<size_t>(-1);
     for (const auto& n : hdr.Nodes) {
         const size_t start = static_cast<size_t>(hdr.DataOffset) + n.DataStart;
         const size_t end = static_cast<size_t>(hdr.DataOffset) + n.DataEnd;
-        if (end > baseSarc.size()) {
+        if (end > baseSarc.size() || start > end) {
             return false;
         }
         if (selfMainBchHash != 0U && n.Hash == selfMainBchHash) {
             selfMainIdx = merged.size();
         }
-        MergedEntry entry;
-        entry.Hash = n.Hash;
-        entry.Attr = n.Attr;
-        entry.Bytes.assign(baseSarc.begin() + static_cast<ptrdiff_t>(start),
-                           baseSarc.begin() + static_cast<ptrdiff_t>(end));
-        merged.push_back(std::move(entry));
+        merged.push_back({n.Hash, n.Attr,
+                          std::span<uint8_t>(baseSarc.data() + start, end - start)});
     }
 
     for (const auto& extra : extras) {
@@ -1635,10 +1641,12 @@ bool SynthesizeMergedSzs(const StarboardCtr::TitleRomFsReadRangeFn& readBaseRang
         }
         const auto it = std::find_if(merged.begin(), merged.end(),
                                      [&](const MergedEntry& m) { return m.Hash == extra.TargetHash; });
+        ownedPayloads.push_back(std::move(payload));
+        const std::span<uint8_t> payloadView(ownedPayloads.back());
         if (it != merged.end()) {
-            it->Bytes = std::move(payload);
+            it->Bytes = payloadView;
         } else {
-            merged.push_back({extra.TargetHash, 0U, std::move(payload)});
+            merged.push_back({extra.TargetHash, 0U, payloadView});
         }
     }
 
@@ -1647,6 +1655,11 @@ bool SynthesizeMergedSzs(const StarboardCtr::TitleRomFsReadRangeFn& readBaseRang
         sp.SelfHalfX = selfHalfX;
         sp.SelfHalfZ = selfHalfZ;
         sp.CoveredSidesMask = selfFlags & 0x0FU;
+        // Clip a private copy so any other SARC node that aliases the same
+        // base data range keeps its original bytes.
+        ownedPayloads.emplace_back(merged[selfMainIdx].Bytes.begin(),
+                                   merged[selfMainIdx].Bytes.end());
+        merged[selfMainIdx].Bytes = std::span<uint8_t>(ownedPayloads.back());
         (void)ClipFieldBchSelfSkirtsInPlace(merged[selfMainIdx].Bytes, sp);
     }
 
@@ -1664,48 +1677,55 @@ bool SynthesizeMergedSzs(const StarboardCtr::TitleRomFsReadRangeFn& readBaseRang
     }
     const uint32_t totalSarcSize = AlignUp32(dataOff + cursor, 4U);
 
-    std::vector<uint8_t> newSarc(totalSarcSize, 0U);
+    // Header + SFAT + SFNT image up to the data section (a few KiB).
+    std::vector<uint8_t> head(dataOff, 0U);
     // SARC header (20 bytes)
-    std::memcpy(newSarc.data(), "SARC", 4U);
-    newSarc[4] = 0x14U;
-    newSarc[5] = 0x00U;
-    newSarc[6] = 0xFFU;
-    newSarc[7] = 0xFEU;
-    WriteLe32At(newSarc, 8U, totalSarcSize);
-    WriteLe32At(newSarc, 12U, dataOff);
-    WriteLe32At(newSarc, 16U, 0x00000100U);
+    std::memcpy(head.data(), "SARC", 4U);
+    head[4] = 0x14U;
+    head[5] = 0x00U;
+    head[6] = 0xFFU;
+    head[7] = 0xFEU;
+    WriteLe32At(head, 8U, totalSarcSize);
+    WriteLe32At(head, 12U, dataOff);
+    WriteLe32At(head, 16U, 0x00000100U);
     // SFAT header (12 bytes) + nodes
-    std::memcpy(newSarc.data() + 20U, "SFAT", 4U);
-    newSarc[24] = 0x0CU;
-    newSarc[25] = 0x00U;
-    newSarc[26] = static_cast<uint8_t>(merged.size() & 0xFFU);
-    newSarc[27] = static_cast<uint8_t>((merged.size() >> 8U) & 0xFFU);
-    WriteLe32At(newSarc, 28U, hdr.HashKey);
+    std::memcpy(head.data() + 20U, "SFAT", 4U);
+    head[24] = 0x0CU;
+    head[25] = 0x00U;
+    head[26] = static_cast<uint8_t>(merged.size() & 0xFFU);
+    head[27] = static_cast<uint8_t>((merged.size() >> 8U) & 0xFFU);
+    WriteLe32At(head, 28U, hdr.HashKey);
     for (size_t i = 0U; i < merged.size(); ++i) {
         const size_t p = 32U + i * 16U;
-        WriteLe32At(newSarc, p, merged[i].Hash);
-        WriteLe32At(newSarc, p + 4U, merged[i].Attr);
-        WriteLe32At(newSarc, p + 8U, ranges[i].first);
-        WriteLe32At(newSarc, p + 12U, ranges[i].second);
+        WriteLe32At(head, p, merged[i].Hash);
+        WriteLe32At(head, p + 4U, merged[i].Attr);
+        WriteLe32At(head, p + 8U, ranges[i].first);
+        WriteLe32At(head, p + 12U, ranges[i].second);
     }
     // Preserve SFNT verbatim
     if (hdr.SfntOffset + hdr.SfntSize <= baseSarc.size()) {
-        std::memcpy(newSarc.data() + sfntOff, baseSarc.data() + hdr.SfntOffset, hdr.SfntSize);
+        std::memcpy(head.data() + sfntOff, baseSarc.data() + hdr.SfntOffset, hdr.SfntSize);
     } else {
-        std::memcpy(newSarc.data() + sfntOff, "SFNT\x08\x00\x00\x00", 8U);
-    }
-    // Copy payloads
-    for (size_t i = 0U; i < merged.size(); ++i) {
-        if (!merged[i].Bytes.empty()) {
-            std::memcpy(newSarc.data() + dataOff + ranges[i].first,
-                        merged[i].Bytes.data(), merged[i].Bytes.size());
-        }
+        std::memcpy(head.data() + sfntOff, "SFNT\x08\x00\x00\x00", 8U);
     }
 
     // Store-mode Yaz0 synthesizes in <1 ms on Switch Cortex-A57 (avoiding
     // 45-66 ms synchronous hash-compression stalls during region crossings)
-    // and decodes in <0.5 ms through native Yaz0 HLE.
-    EncodeAlbwYaz0Store(newSarc, outBytes);
+    // and decodes in <0.5 ms through native Yaz0 HLE. Payloads are streamed
+    // in hash order with their alignment gaps as zero padding, which is
+    // byte-identical to encoding the fully assembled SARC image.
+    std::vector<AlbwYaz0StorePiece> pieces;
+    pieces.reserve(merged.size() + 1U);
+    pieces.push_back({std::span<const uint8_t>(head),
+                      merged.empty() ? static_cast<size_t>(totalSarcSize - dataOff)
+                                     : static_cast<size_t>(ranges[0].first)});
+    for (size_t i = 0U; i < merged.size(); ++i) {
+        const uint32_t nextStart =
+            (i + 1U < merged.size()) ? ranges[i + 1U].first : (totalSarcSize - dataOff);
+        pieces.push_back({std::span<const uint8_t>(merged[i].Bytes),
+                          static_cast<size_t>(nextStart - ranges[i].second)});
+    }
+    EncodeAlbwYaz0StorePieces(pieces, outBytes);
     if (outBytes.size() != expectedVirtualSize) {
         return false;
     }
@@ -1896,6 +1916,7 @@ void AppendAlbwOverworldNeighborMap(
     }
     struct NeighborCandidate {
         uint8_t Priority = 1U; // 0 = cardinal shared edge, 1 = diagonal corner
+        float Footprint = 0.0F; // neighbour area in world units squared
         float DistSq = 0.0F;
         const std::string* Path = nullptr;
     };
@@ -1920,12 +1941,21 @@ void AppendAlbwOverworldNeighborMap(
             }
             const bool isCardinal =
                 (gapX < -kMaxOneHopGapUnits || gapZ < -kMaxOneHopGapUnits);
-            cands.push_back({static_cast<uint8_t>(isCardinal ? 0U : 1U), distSq, &other.ArchivePath});
+            cands.push_back({static_cast<uint8_t>(isCardinal ? 0U : 1U),
+                             4.0F * other.HalfX * other.HalfZ, distSq, &other.ArchivePath});
         }
+        // Within a priority class the larger neighbour goes first. Centre
+        // distance alone always ranked a 64x64 hub (Kakariko, the castle)
+        // behind every 32x32 cell sharing an equally long border, although
+        // the hub archive is the heaviest to synthesize and so needs the
+        // longest lead before Link reaches its seam.
         std::sort(cands.begin(), cands.end(),
                   [](const NeighborCandidate& a, const NeighborCandidate& b) {
                       if (a.Priority != b.Priority) {
                           return a.Priority < b.Priority;
+                      }
+                      if (a.Footprint != b.Footprint) {
+                          return a.Footprint > b.Footprint;
                       }
                       if (a.DistSq != b.DistSq) {
                           return a.DistSq < b.DistSq;
@@ -2801,6 +2831,67 @@ void EncodeAlbwYaz0Store(std::span<const uint8_t> raw, std::vector<uint8_t>& out
     if (rem > 0U) {
         *dst++ = 0xFFU;
         std::memcpy(dst, src, rem);
+    }
+}
+
+void EncodeAlbwYaz0StorePieces(std::span<const AlbwYaz0StorePiece> pieces,
+                               std::vector<uint8_t>& outBytes) {
+    uint64_t rawSize = 0U;
+    for (const auto& piece : pieces) {
+        rawSize += piece.Bytes.size();
+        rawSize += piece.ZeroPadAfter;
+    }
+    const uint64_t totalSize = CalcAlbwYaz0StoreSize(rawSize);
+    outBytes.resize(static_cast<size_t>(totalSize));
+    uint8_t* dst = outBytes.data();
+    dst[0] = 'Y';
+    dst[1] = 'a';
+    dst[2] = 'z';
+    dst[3] = '0';
+    const uint32_t sz = static_cast<uint32_t>(rawSize);
+    dst[4] = static_cast<uint8_t>((sz >> 24U) & 0xFFU);
+    dst[5] = static_cast<uint8_t>((sz >> 16U) & 0xFFU);
+    dst[6] = static_cast<uint8_t>((sz >> 8U) & 0xFFU);
+    dst[7] = static_cast<uint8_t>(sz & 0xFFU);
+    std::memset(dst + 8U, 0, 8U);
+    dst += 16U;
+
+    // Literal bytes already emitted into the current (open) 8-literal group.
+    size_t inGroup = 0U;
+    const auto append = [&](const uint8_t* src, size_t rem) noexcept {
+        if (inGroup != 0U && rem > 0U) {
+            const size_t take = std::min<size_t>(8U - inGroup, rem);
+            std::memcpy(dst, src, take);
+            dst += take;
+            src += take;
+            rem -= take;
+            inGroup = (inGroup + take) & 7U;
+        }
+        while (rem >= 8U) {
+            *dst++ = 0xFFU;
+            std::memcpy(dst, src, 8U);
+            dst += 8U;
+            src += 8U;
+            rem -= 8U;
+        }
+        if (rem > 0U) {
+            *dst++ = 0xFFU;
+            std::memcpy(dst, src, rem);
+            dst += rem;
+            inGroup = rem;
+        }
+    };
+    static constexpr std::array<uint8_t, 256> kZeros{};
+    for (const auto& piece : pieces) {
+        if (!piece.Bytes.empty()) {
+            append(piece.Bytes.data(), piece.Bytes.size());
+        }
+        size_t pad = piece.ZeroPadAfter;
+        while (pad > 0U) {
+            const size_t take = std::min(pad, kZeros.size());
+            append(kZeros.data(), take);
+            pad -= take;
+        }
     }
 }
 

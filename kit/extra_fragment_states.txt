@@ -1,3 +1,5 @@
-# albw-extra-fragment-states v1
+# albw-extra-fragment-states v2
 albw_dlg_00 080=11001 0c0=ee30ee3 0c8=ff00f0f 0ca=10001 0d0=fff0fed 0d1=1 0d2=1 0d8=fff0fdf 0da=2 0e0=300 0f0=fff0fff 0f8=fff0fff 104=61 depth_write=0 weight=50000
 albw_dlg_01 080=11001 0c0=ee30ee3 0c1=2000 0c8=ff00f0f 0ca=10001 0d0=fff0fed 0d1=1 0d2=1 0d8=fff0fdf 0da=2 0e0=300 0f0=fff0fff 0f8=fff0fff 104=61 depth_write=0 weight=50000
+albw_wm_00 080=3 08f=1 0c0=34001e2 0c1=42002 0c2=10008 0c8=ee30ef2 0c9=20 0ca=10001 0d0=3ef03df 0d2=1 0d8=3ff033d 0da=1 0e0=500 0f0=33f0d0f 0f2=8 0f8=3ef0def 0fa=3 0fc=1 104=8061 color_format=3 weight=50000
+albw_wm_01 080=3 08f=1 0c0=34001e2 0c1=42002 0c2=10008 0c8=ee30ef2 0c9=20 0ca=10001 0d0=3ef03df 0d2=1 0d8=3ff033d 0da=1 0e0=500 0f0=33f0d0f 0f2=8 0f8=3ef0def 0fa=3 0fc=1 color_format=3 depth_write=0 weight=50000

@@ -30,6 +30,19 @@ namespace StarboardTitle {
 // Encodes `raw` into a valid Yaz0 store-mode stream (deterministic size, >1 GB/s HLE decode).
 void EncodeAlbwYaz0Store(std::span<const uint8_t> raw, std::vector<uint8_t>& outBytes);
 
+// One payload run of a streamed store-mode Yaz0 encode, followed by
+// `ZeroPadAfter` zero bytes (alignment gap).
+struct AlbwYaz0StorePiece {
+    std::span<const uint8_t> Bytes;
+    size_t ZeroPadAfter = 0U;
+};
+
+// Streams `pieces` into one store-mode Yaz0, byte-identical to calling
+// EncodeAlbwYaz0Store on the concatenated payload (padding included), without
+// materializing that concatenation first.
+void EncodeAlbwYaz0StorePieces(std::span<const AlbwYaz0StorePiece> pieces,
+                               std::vector<uint8_t>& outBytes);
+
 // Fast hash-table Yaz0 compressor (keeps synthesized archives close to vanilla .szs size).
 // When `maxBudgetBytes` is non-zero and fast 1-slot hashing exceeds the budget,
 // automatically retries with deeper 4-way hash probing.
@@ -162,7 +175,8 @@ void BuildAlbwOverworldLodVirtualRomFsFilesCached(
     std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles);
 
 // Exact 1-hop spatial adjacency list for one overworld archive (cardinal edge
-// neighbours ordered ahead of diagonal corners, sorted by distance, capped at 8).
+// neighbours ordered ahead of diagonal corners; within each class larger areas
+// first, then by centre distance; capped at 8).
 struct AlbwOverworldAreaNeighborEntry {
     std::string AreaPath;
     std::vector<std::string> NeighborPaths;
